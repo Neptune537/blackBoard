@@ -304,8 +304,6 @@ export function bridgeMessageToFeedCard(
   agentName?: string,
 ): BridgeFeedCardInput {
   const displayAgent = normalizeAgentName(agentName);
-  const roleLabel =
-    message.role === 'user' ? 'Operator' : message.role === 'system' ? 'System' : displayAgent;
   const preview =
     message.content.length > 140 ? `${message.content.slice(0, 137)}…` : message.content;
   return {
