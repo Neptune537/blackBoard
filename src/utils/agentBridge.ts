@@ -1,5 +1,7 @@
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8787';
 export const DEFAULT_AGENT_NAME = 'Your Agent';
+/** Poll interval for bridge inbox while a session is active (no SSE on the bridge). */
+export const BRIDGE_INBOX_POLL_MS = 1500;
 const AGENT_NAME_STORAGE_KEY = 'blackboard:agent-name';
 const GOOGLE_CLIENT_ID_STORAGE_KEY = 'blackboard:google-client-id';
 
@@ -278,6 +280,64 @@ export interface AgentBridgeClient {
     content: string,
   ) => Promise<BridgeMessage[]>;
   listMessages: (sessionToken: string, sessionId: string) => Promise<BridgeMessage[]>;
+}
+
+export interface BridgeFeedCardInput {
+  id: string;
+  type: 'agent';
+  title: string;
+  summary: string;
+  role: BridgeMessage['role'];
+  content: string;
+  agentName?: string;
+  source: 'bridge';
+  bridgeMessageId: string;
+  createdAt: number;
+}
+
+/**
+ * Maps a bridge inbox message into a generative feed card payload.
+ * Used by App to append Office Live turns without touching the Gemini Jarvis path.
+ */
+export function bridgeMessageToFeedCard(
+  message: BridgeMessage,
+  agentName?: string,
+): BridgeFeedCardInput {
+  const displayAgent = normalizeAgentName(agentName);
+  const preview =
+    message.content.length > 140 ? `${message.content.slice(0, 137)}…` : message.content;
+  return {
+    id: `agent-card-${message.id}`,
+    type: 'agent',
+    title:
+      message.role === 'assistant'
+        ? `${displayAgent} reply`
+        : message.role === 'user'
+          ? 'Operator → Office Live'
+          : 'Bridge system note',
+    summary: preview,
+    role: message.role,
+    content: message.content,
+    agentName: displayAgent,
+    source: 'bridge',
+    bridgeMessageId: message.id,
+    createdAt: message.createdAt || Date.now(),
+  };
+}
+
+/** Returns messages whose ids are not yet present in `seenIds` (mutates the set when `mark` is true). */
+export function diffNewBridgeMessages(
+  messages: BridgeMessage[],
+  seenIds: Set<string>,
+  mark = true,
+): BridgeMessage[] {
+  const fresh: BridgeMessage[] = [];
+  for (const msg of messages) {
+    if (!msg?.id || seenIds.has(msg.id)) continue;
+    if (mark) seenIds.add(msg.id);
+    fresh.push(msg);
+  }
+  return fresh;
 }
 
 /**

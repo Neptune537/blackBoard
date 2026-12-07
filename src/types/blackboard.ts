@@ -152,11 +152,26 @@ export interface GenerativeTelemetryCard {
   createdAt: number;
 }
 
+/** Live agent / bridge turn mirrored into the generative feed (Office Live or POSTed agents). */
+export interface GenerativeAgentMessageCard {
+  id: string;
+  type: 'agent';
+  title: string;
+  summary: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  agentName?: string;
+  source?: 'bridge' | 'ws' | 'api';
+  bridgeMessageId?: string;
+  createdAt: number;
+}
+
 export type GenerativeCard =
   | GenerativeDiffCard
   | GenerativeCadCard
   | GenerativeSummaryCard
-  | GenerativeTelemetryCard;
+  | GenerativeTelemetryCard
+  | GenerativeAgentMessageCard;
 
 export interface QueuedOfflineCommand {
   id: string;

@@ -11,6 +11,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import {
+  BRIDGE_INBOX_POLL_MS,
   createAgentBridgeClient,
   DEFAULT_BRIDGE_URL,
   formatAskAgentLabel,
@@ -90,6 +91,8 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
   const gisContainerRef = useRef<HTMLDivElement | null>(null);
   const [gisReady, setGisReady] = useState(false);
   const autoProbedRef = useRef(false);
+  const [inboxLive, setInboxLive] = useState(false);
+  const pollInFlightRef = useRef(false);
 
   useEffect(() => {
     setAgentNameInput(displayAgent);
@@ -180,6 +183,62 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
     autoProbedRef.current = true;
     void handleCheckBridge(bridgeState.bridgeUrl, true);
   }, [bridgeState.bridgeUrl, handleCheckBridge]);
+
+  // Auto-tick inbox: poll listMessages ~1.5s while a bridge session is active (no SSE on bridge).
+  useEffect(() => {
+    const sessionToken = bridgeState.auth?.sessionToken;
+    const sessionId = bridgeState.session?.sessionId;
+    const bridgeUrl = bridgeState.bridgeUrl;
+    if (!sessionToken || !sessionId) {
+      setInboxLive(false);
+      return;
+    }
+
+    let cancelled = false;
+    setInboxLive(true);
+
+    const pollOnce = async () => {
+      if (cancelled || pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        const client = createAgentBridgeClient(bridgeUrl);
+        const messages = await client.listMessages(sessionToken, sessionId);
+        if (cancelled) return;
+        onUpdateBridgeState((prev) => {
+          // Drop updates if the session changed mid-poll
+          if (prev.session?.sessionId !== sessionId || prev.auth?.sessionToken !== sessionToken) {
+            return prev;
+          }
+          const prevIds = prev.messages.map((m) => m.id).join('|');
+          const nextIds = messages.map((m) => m.id).join('|');
+          if (prevIds === nextIds && prev.messages.length === messages.length) {
+            return prev;
+          }
+          return { ...prev, messages };
+        });
+      } catch {
+        // Soft-fail: keep polling; manual Refresh still available for hard errors
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    };
+
+    void pollOnce();
+    const timer = window.setInterval(() => {
+      void pollOnce();
+    }, BRIDGE_INBOX_POLL_MS);
+
+    return () => {
+      cancelled = true;
+      setInboxLive(false);
+      window.clearInterval(timer);
+    };
+  }, [
+    bridgeState.auth?.sessionToken,
+    bridgeState.session?.sessionId,
+    bridgeState.bridgeUrl,
+    onUpdateBridgeState,
+  ]);
 
   // Render official Google Identity Services button whenever client_id & GIS script are ready
   useEffect(() => {
@@ -619,6 +678,18 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                 </button>
                 {bridgeState.session && (
                   <>
+                    {inboxLive && (
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
+                        title={`Polling listMessages every ${BRIDGE_INBOX_POLL_MS}ms`}
+                      >
+                        <span className="relative flex h-1.5 w-1.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-400" />
+                        </span>
+                        Live inbox
+                      </span>
+                    )}
                     <button
                       type="button"
                       disabled={busyAction === 'refresh'}
@@ -650,7 +721,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                   <div className="max-h-44 overflow-y-auto space-y-2 rounded-lg bg-[#0B0F17] border border-slate-800 p-3">
                     {bridgeState.messages.length === 0 ? (
                       <p className="text-xs text-slate-500">
-                        Session open. Send a message below, click Send Test Ping, or dispatch from {formatAskAgentLabel(displayAgent)} to talk to Office Live (:8899).
+                        Session open. Inbox auto-polls every {BRIDGE_INBOX_POLL_MS / 1000}s. Send a message below, click Send Test Ping, or dispatch from {formatAskAgentLabel(displayAgent)} to talk to Office Live (:8899).
                       </p>
                     ) : (
                       bridgeState.messages.map((msg) => (
