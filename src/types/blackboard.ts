@@ -1,4 +1,59 @@
-export type AppTab = 'board' | 'spatial' | 'missions' | 'security';
+export type AppTab = 'issues' | 'board' | 'spatial' | 'missions' | 'security';
+
+export type TicketKind = 'bug' | 'feature' | 'task' | 'agent_run';
+export type TicketStatus = 'triage' | 'in_progress' | 'in_review' | 'blocked' | 'done';
+export type TicketPriority = 'p0' | 'p1' | 'p2' | 'p3';
+
+export interface Project {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  repoRef: string;
+  defaultBranch: string;
+  leadName: string;
+  createdAt: number;
+}
+
+export interface TicketComment {
+  id: string;
+  author: string;
+  role: 'human' | 'agent' | 'system';
+  body: string;
+  createdAt: number;
+}
+
+export interface WorkItem {
+  id: string;
+  number: number;
+  key: string;
+  projectId: string;
+  title: string;
+  description: string;
+  kind: TicketKind;
+  status: TicketStatus;
+  priority: TicketPriority;
+  assignee: string;
+  labels: string[];
+  branchOrPr?: string;
+  linkedGateId?: string;
+  comments: TicketComment[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface UnifiedFeedEvent {
+  id: string;
+  stream: 'tickets' | 'agent_inbox' | 'gates' | 'telemetry' | 'canvas' | 'presence';
+  eventType: string;
+  projectId: string;
+  ticketKey?: string;
+  actor: string;
+  summary: string;
+  timestamp: number;
+  source?: 'live' | 'demo';
+  agentSource?: string;
+}
 
 export type StrokeTool = 'pen' | 'highlighter' | 'circle' | 'rect' | 'arrow' | 'eraser';
 
@@ -9,6 +64,7 @@ export interface Point2D {
 
 export interface SketchStroke {
   id: string;
+  projectId?: string;
   authorId: string;
   authorName: string;
   tool: StrokeTool;
@@ -20,6 +76,8 @@ export interface SketchStroke {
 
 export interface SharedDocument {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   title: string;
   kind: 'note' | 'spec' | 'schematic' | 'code';
   content: string;
@@ -49,6 +107,8 @@ export type GateStatus = 'pending' | 'approved' | 'modified' | 'rolled_back';
 
 export interface PermissionGate {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   title: string;
   summary: string;
   agentName: string;
@@ -67,6 +127,8 @@ export interface PermissionGate {
 
 export interface SubAgentMission {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   name: string;
   task: string;
   status: 'running' | 'awaiting_gate' | 'completed' | 'queued';
@@ -75,6 +137,9 @@ export interface SubAgentMission {
   gpuPercent: number;
   vramGb: number;
   hostNode: string;
+  source?: 'live' | 'demo';
+  agentSource?: string;
+  updatedAt?: number;
 }
 
 export interface HostTelemetry {
@@ -90,6 +155,7 @@ export interface HostTelemetry {
   uptimeSeconds: number;
   connectedPeers: number;
   timestamp: number;
+  telemetrySource?: 'server_host' | 'agent_push';
 }
 
 export interface MemoryGraphNode {
@@ -106,6 +172,8 @@ export interface MemoryGraphEdge {
 
 export interface GenerativeDiffCard {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   type: 'diff';
   title: string;
   filePath: string;
@@ -119,6 +187,8 @@ export interface GenerativeDiffCard {
 
 export interface GenerativeCadCard {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   type: 'cad';
   title: string;
   summary: string;
@@ -132,6 +202,8 @@ export interface GenerativeCadCard {
 
 export interface GenerativeSummaryCard {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   type: 'summary';
   title: string;
   overview: string;
@@ -144,6 +216,8 @@ export interface GenerativeSummaryCard {
 
 export interface GenerativeTelemetryCard {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   type: 'telemetry';
   title: string;
   summary: string;
@@ -155,6 +229,8 @@ export interface GenerativeTelemetryCard {
 /** Live agent / bridge turn mirrored into the generative feed (Office Live or POSTed agents). */
 export interface GenerativeAgentMessageCard {
   id: string;
+  projectId?: string;
+  ticketKey?: string;
   type: 'agent';
   title: string;
   summary: string;
@@ -198,6 +274,9 @@ export interface AuditLogEntry {
 
 export interface WorkspaceState {
   roomId: string;
+  projects: Project[];
+  tickets: WorkItem[];
+  feedEvents: UnifiedFeedEvent[];
   strokes: SketchStroke[];
   documents: SharedDocument[];
   avatars: AvatarUser[];

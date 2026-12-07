@@ -1,93 +1,147 @@
-# BlackBoard
+# BlackBoard — Holographic Mission Control, Collaborative Board & Live Agent Feed
 
-Collaborative AI Studio blackboard: realtime strokes/docs/avatars over `/ws`, a generative card feed (Gemini “Jarvis”), and an optional **Office Live** agent inbox via an external `studio_website_agent_bridge`.
+BlackBoard is a full-stack multi-project ticketing, collaborative sketching, 3D spatial studio, and live agent mission-control workspace. It implements a built-in same-origin `studio_website_agent_bridge` (`/v1/*`) alongside full compatibility with an external Rust `studio_website_agent_bridge` (`:8787`) and Office Live (`:8899`).
 
-## Quick start (BlackBoard)
+---
+
+## Architecture
+
+```
+Browser HUD (React + Vite + Three.js + IndexedDB offline queue)
+   │
+   ├── WebSocket (/ws)          ── Real-time strokes, docs, 3D avatars, tickets, gates
+   ├── SSE (/api/feed/stream)   ── Live ticking feed, agent turns, missions & telemetry
+   └── Bridge Client (/v1/*)    ── Built-in Same-Origin OR External Rust Bridge (:8787)
+         ├── POST /v1/auth/google              (Google GIS id_token -> Bearer session_token)
+         ├── POST /v1/auth/claim-operator      (First-run scrypt operator/adapter setup)
+         ├── POST /v1/auth/token               (Operator / AGENT_INGEST_TOKEN -> session_token)
+         ├── POST /v1/sessions                 (Create persisted agent session)
+         ├── GET|POST /v1/sessions/:id/messages (Live auto-polled inbox)
+         ├── POST /v1/sessions/:id/stream-ticket + GET /v1/sessions/:id/stream (Live SSE)
+         └── POST /v1/ingest/turn              (Cursor / Cloud / CI real agent turn SoT)
+               │
+               └── Disk Persistence (./data/blackboard-state.json, atomic write + rename)
+```
+
+---
+
+## Quick Start (Local Development)
 
 ```bash
+npm install
 cp .env.example .env
-# Set GEMINI_API_KEY if you want Jarvis multimodal commands / summaries
-bun install   # or: npm install
-bun run dev   # serves HTTP + WebSocket on http://localhost:3000
+npm run dev
 ```
 
-Scripts:
+Open `http://localhost:3000`. The built-in `/v1/*` bridge, `/api/feed/stream` SSE ticker, `/ws` WebSocket hub, and `./data/blackboard-state.json` persistence all run automatically on port `3000`.
 
-| Command | Purpose |
-| --- | --- |
-| `bun run dev` / `npm run dev` | Dev server (`tsx server.ts`) with Vite middleware |
-| `bun run build` | Production Vite build |
-| `bun run start` | Serve built app (`NODE_ENV=production`) |
-| `bun run lint` | `tsc --noEmit` |
+---
 
-## Environment
+## 1. Google OAuth / GIS Sign-In Setup
 
-See `.env.example`. Important variables:
+1. In **Google Cloud Console → APIs & Services → Credentials**, create an **OAuth 2.0 Web Client ID**.
+2. Add your exact BlackBoard origin to **Authorized JavaScript origins**:
+   - Local dev: `http://localhost:3000` (and `http://localhost:5173` if running standalone Vite)
+   - Hosted Cloud Run / remote URL: e.g. `https://<your-service>.run.app` (use the **Copy Origin** button inside the **Google Sign-In** modal).
+3. Configure environment variables (or paste the public Client ID once inside the **Google Sign-In** modal):
+   - `GOOGLE_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"` (verified server-side on `POST /v1/auth/google`)
+   - `VITE_GOOGLE_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"` (public browser GIS button)
+   - Never place any OAuth Client Secret in `VITE_*` variables.
+4. Click **Google Sign-In** in the top bar (or **Sign in with Google** in the HUD Core) to exchange your Google `id_token` for an in-memory Bearer `session_token`.
 
-| Variable | Where | Purpose |
-| --- | --- | --- |
-| `GEMINI_API_KEY` | Server | Jarvis `/api/jarvis/*` (Gemini). Without it, board + bridge still run; Jarvis commands fail. |
-| `APP_URL` | Server / hosting | Public app URL (AI Studio injects this on Cloud Run). |
-| `VITE_BRIDGE_URL` | Frontend (build-time) | Base URL of `studio_website_agent_bridge` (default `http://127.0.0.1:8787`). |
-| `VITE_GOOGLE_CLIENT_ID` | Frontend (optional) | Public Google OAuth **Web** client ID if the bridge does not advertise `google_client_id`. |
-| `BRIDGE_CORS_ORIGIN` | **Bridge process** (not BlackBoard) | Must allow the BlackBoard origin (e.g. `http://localhost:3000`). |
-| `PORT` | Server | Defaults to `3000`. |
+---
 
-**Secrets:** `session_token` from the bridge stays **in React memory only** (never `localStorage` / git). Do not commit real API keys or OAuth client secrets. `VITE_GOOGLE_CLIENT_ID` is a public Web client ID, not a secret.
+## 2. Connecting an External `studio_website_agent_bridge` (`:8787`) & Office Live (`:8899`)
 
-## Agent bridge (external — not in this repo)
+BlackBoard defaults to the **Built-in Same-Origin Bridge (`/v1`)** so hosted deployments never break trying to reach `127.0.0.1:8787`. To point at your external Rust bridge:
 
-BlackBoard’s Office Live panel talks to **`studio_website_agent_bridge`** over HTTP. That Rust (or sibling) service is **not vendored here**. You must run or point at it separately.
+1. Start Office Live on `:8899` with your `kuroshio-pair-v1:…` pair token.
+2. Start `studio_website_agent_bridge` on `:8787` allowing your BlackBoard origin:
+   ```bash
+   export GOOGLE_CLIENT_ID='….apps.googleusercontent.com'
+   export GOOGLE_REDIRECT_URI='http://127.0.0.1:8787/v1/auth/google/callback'
+   export BRIDGE_CORS_ORIGIN='http://localhost:3000'
+   export KUROSHIO_PAIR_TOKEN='kuroshio-pair-v1:…'
+   cargo run --release
+   ```
+3. In BlackBoard (**Google Sign-In** modal or **Security** tab), click **External Rust (:8787)** (or set `VITE_BRIDGE_URL=http://127.0.0.1:8787` in `.env`).
+4. Once a session is open, BlackBoard's **Auto-Tick Engine** automatically polls `GET /v1/sessions/:id/messages` (configurable `2s / 3s / 5s / 10s` cadence with exponential backoff) and streams any new bridge replies directly into the **Live Ticking Agent & Project Feed**.
 
-Contract the UI expects:
+### Remote Hosting (Cloud Run / Production)
+- **Option A (Zero-Config Built-in Bridge):** Leave `VITE_BRIDGE_URL` unset. BlackBoard automatically uses its same-origin HTTPS `/v1/*` bridge on Cloud Run with disk persistence (`DATA_DIR`).
+- **Option B (Remote Rust Bridge over Tailscale Funnel / HTTPS Reverse Proxy):** Expose your workstation's `:8787` bridge over HTTPS (e.g. `https://workstation.tailnet.ts.net`), set `BRIDGE_CORS_ORIGIN` to your Cloud Run URL, and set `VITE_BRIDGE_URL` to that HTTPS URL. (Browsers block mixed-content `http://127.0.0.1` calls from remote `https://` pages.)
 
-1. GIS Google `id_token` → `POST /v1/auth/google` → `{ session_token }`
-2. `POST /v1/sessions` with `Authorization: Bearer <session_token>`
-3. `POST|GET /v1/sessions/:id/messages` (Bearer)
-4. Optional discovery: `/v1/auth/google/config`, `/health`, etc.
+---
 
-Typical local bridge setup (illustrative — follow the bridge’s own README):
+## 3. Pushing Real Cursor / Cloud Agent Turns (Source of Truth)
+
+To stream real Cursor, Claude Code, GitHub Actions, or local workstation agent turns directly into BlackBoard's inbox, ticket comments, Mission Control, and live HUD telemetry:
+
+### Set up an Ingest Token
+- **Production / Secrets:** Set `AGENT_INGEST_TOKEN` in your server environment / Secrets panel.
+- **First-run Preview:** Open the **Security** tab and claim an operator passcode in the **First-Run Operator / Adapter Token Setup** card (stored only as a salted `scrypt` hash on the server).
+
+### Push a Single Turn via the Built-in Adapter
+```bash
+node scripts/agent-turn-adapter.mjs \
+  --url http://localhost:3000 \
+  --token "$AGENT_INGEST_TOKEN" \
+  --source cursor-agent \
+  --agent "Cursor Composer" \
+  --ticket ROBO-101 \
+  --message "Clamped STM32 PID duty cycle to ±85% and verified 20 unit tests." \
+  --progress 90 \
+  --status running
+```
+
+### Tail a Live JSONL Agent Transcript (`--watch`)
+Any Cursor hook or background runner appending JSON lines (`{"content":"...","ticket_key":"ROBO-101","mission":{"status":"running","progress":65}}`) can stream continuously:
+```bash
+node scripts/agent-turn-adapter.mjs \
+  --url https://your-blackboard-host.run.app \
+  --token "$AGENT_INGEST_TOKEN" \
+  --watch ./cursor-turns.jsonl
+```
+
+### Direct HTTP (`curl`)
+```bash
+curl -X POST http://localhost:3000/v1/ingest/turn \
+  -H "Authorization: Bearer $AGENT_INGEST_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "source": "cursor-agent",
+    "agent_name": "Cursor Composer",
+    "ticket_key": "ROBO-101",
+    "content": "Refactored firmware PID clamp; all tests green.",
+    "mission": {
+      "id": "cursor-robo-101",
+      "name": "Cursor Composer",
+      "task": "Verifying STM32 PID clamp",
+      "status": "completed",
+      "progress": 100
+    }
+  }'
+```
+
+On **Mission Control**, real pushed runs appear with a `LIVE · <source>` badge alongside optional `DEMO SEED` examples (click **Clear Demo Seeds** to show strictly live runs).
+
+---
+
+## 4. Persistence & Ops
+
+- Workspace tickets, projects, live feed events, strokes, documents, permission gates, hash-chained audit logs, and built-in bridge sessions are atomically persisted to `${DATA_DIR}/blackboard-state.json` (default `./data/blackboard-state.json`).
+- Mount a persistent volume to `DATA_DIR` in containerized deployments to retain state across restarts.
+- No Bearer tokens or plaintext passcodes are ever written to disk or `localStorage`.
+
+---
+
+## 5. Verification & Tests
 
 ```bash
-# In the studio_website_agent_bridge checkout / binary host:
-export BRIDGE_CORS_ORIGIN='http://localhost:3000'
-# Configure Google OAuth Web client ID on the bridge (or set VITE_GOOGLE_CLIENT_ID in BlackBoard)
-# Start bridge listening on :8787
+# Run all unit tests
+npx --yes tsx --test src/utils/*.test.ts
+
+# Type-check & production build
+npm run lint
+npm run build
 ```
-
-Then in BlackBoard `.env`:
-
-```bash
-VITE_BRIDGE_URL=http://127.0.0.1:8787
-# Optional if bridge does not expose google_client_id:
-# VITE_GOOGLE_CLIENT_ID=1234567890-abc.apps.googleusercontent.com
-```
-
-Restart `bun run dev` after changing `VITE_*` vars (they are baked in at Vite build/dev start).
-
-### Ticking inbox
-
-While a bridge session is signed in, BlackBoard **auto-polls** `GET …/messages` about every **1.5s** and appends new user/assistant turns into the generative card feed. Manual **Refresh Inbox** remains available. There is no bridge SSE/WebSocket in this integration path today.
-
-Gemini Jarvis (`/api/jarvis/command`) is a separate in-process path and is unchanged when the bridge is connected. Use “route to bridge” from the ask-agent modal when you want Office Live instead of Gemini.
-
-### Optional: non-bridge agent → feed
-
-Agents that are **not** writing through the bridge can POST turns into BlackBoard:
-
-```bash
-curl -s -X POST http://localhost:3000/api/agent/message \
-  -H 'Content-Type: application/json' \
-  -d '{"role":"assistant","content":"Hello from a Cursor agent","agentName":"Kuroshio"}'
-```
-
-This creates an `agent` card and broadcasts WebSocket event `agent:message` (plus `card:created`) to connected clients.
-
-## Architecture sketch
-
-- **`server.ts`** — Express + `ws` on one port; Gemini; workspace in memory; `/api/agent/message`
-- **`src/App.tsx`** — Board, missions, security/bridge panel, card feed
-- **`src/utils/agentBridge.ts`** — Typed HTTP client for the external bridge
-- **`src/components/AgentBridgePanel.tsx`** — GIS sign-in, session, live inbox poll
-
-Workspace state is **in-memory** (restart clears collaborative board state). Local IndexedDB caches some client snapshots for offline sketching.

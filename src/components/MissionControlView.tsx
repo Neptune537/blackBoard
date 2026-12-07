@@ -32,6 +32,7 @@ interface MissionControlViewProps {
     payloadText: string,
   ) => void;
   onOpenCommandComposer: () => void;
+  onClearDemoMissions?: () => Promise<void>;
 }
 
 export const MissionControlView: React.FC<MissionControlViewProps> = ({
@@ -45,6 +46,7 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
   onToggleOffline,
   onRequestGateDecision,
   onOpenCommandComposer,
+  onClearDemoMissions,
 }) => {
   const [gateFilter, setGateFilter] = useState<'all' | 'pending' | 'resolved'>('all');
   const [editingGateId, setEditingGateId] = useState<string | null>(null);
@@ -76,62 +78,70 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
         aria-label="Host Workstation Resource Monitor"
         className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
       >
-        <div className="bg-[#141B29] border border-slate-800/90 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Host GPU Load</span>
-            <Cpu className="w-3.5 h-3.5 text-slate-400" />
+        <div className="hud-panel p-4">
+          <div className="flex items-center justify-between text-xs text-cyan-300/75 font-mono">
+            <span className="hud-heading">Host GPU Load</span>
+            <Cpu className="w-3.5 h-3.5 text-cyan-300" />
           </div>
-          <div className="mt-2 text-2xl font-display font-semibold font-mono tabular-nums text-slate-100">
+          <div className="mt-2 text-2xl font-display font-bold font-mono tabular-nums text-cyan-50">
             {telemetry ? `${telemetry.gpuPercent}%` : '—'}
           </div>
-          <div className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
+          <div className="mt-1 text-xs text-cyan-300/70 font-mono tabular-nums">
             VRAM {telemetry ? `${telemetry.vramUsedGb} / ${telemetry.vramTotalGb} GB` : '—'}
           </div>
         </div>
 
-        <div className="bg-[#141B29] border border-slate-800/90 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Workstation RAM</span>
-            <HardDrive className="w-3.5 h-3.5 text-slate-400" />
+        <div className="hud-panel p-4">
+          <div className="flex items-center justify-between text-xs text-cyan-300/75 font-mono">
+            <span className="hud-heading">Workstation RAM</span>
+            <HardDrive className="w-3.5 h-3.5 text-cyan-300" />
           </div>
-          <div className="mt-2 text-2xl font-display font-semibold font-mono tabular-nums text-slate-100">
+          <div className="mt-2 text-2xl font-display font-bold font-mono tabular-nums text-cyan-50">
             {telemetry ? `${telemetry.ramUsedGb} GB` : '—'}
           </div>
-          <div className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
+          <div className="mt-1 text-xs text-cyan-300/70 font-mono tabular-nums">
             of {telemetry ? `${telemetry.ramTotalGb} GB` : '—'} · CPU {telemetry?.cpuPercent ?? 0}%
           </div>
         </div>
 
-        <div className="bg-[#141B29] border border-slate-800/90 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Mesh Transport</span>
+        <div className="hud-panel p-4">
+          <div className="flex items-center justify-between text-xs text-cyan-300/75 font-mono">
+            <span className="hud-heading">Mesh Transport</span>
             {isOffline ? (
               <WifiOff className="w-3.5 h-3.5 text-amber-400" />
             ) : (
-              <Wifi className="w-3.5 h-3.5 text-emerald-400" />
+              <Wifi className="w-3.5 h-3.5 text-cyan-300" />
             )}
           </div>
-          <div className="mt-2 text-lg font-display font-semibold text-slate-100">
-            {isOffline ? 'Offline Queue Mode' : telemetry?.meshProtocol ?? 'WireGuard P2P'}
+          <div className="mt-2 text-lg font-display font-bold text-cyan-50">
+            {isOffline
+              ? 'Offline Queue Mode'
+              : telemetry?.telemetrySource === 'agent_push'
+                ? 'Live Agent Push'
+                : telemetry?.meshProtocol ?? 'Same-Origin WS/SSE'}
           </div>
-          <div className="mt-1 text-xs text-slate-400 font-mono tabular-nums">
-            {isOffline ? '0 open ports · local cache active' : `${telemetry?.meshIp ?? '100.64.12.8'} · ${telemetry?.connectedPeers ?? 3} peers`}
+          <div className="mt-1 text-xs text-cyan-300/70 font-mono tabular-nums">
+            {isOffline
+              ? '0 open ports · local cache active'
+              : `${telemetry?.hostName ?? 'blackboard-host'} · ${
+                  telemetry?.telemetrySource === 'agent_push' ? 'real agent telemetry' : 'host OS metrics'
+                }`}
           </div>
         </div>
 
-        <div className="bg-[#141B29] border border-slate-800/90 rounded-xl p-4 flex flex-col justify-between">
-          <div className="text-xs text-slate-400">Local-First Resilience</div>
+        <div className="hud-panel p-4 flex flex-col justify-between">
+          <div className="hud-heading text-xs text-cyan-300/75">Local-First Resilience</div>
           <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-200 font-mono tabular-nums">
+            <span className="text-sm font-medium text-cyan-50 font-mono tabular-nums">
               {offlineQueue.filter((c) => c.status === 'queued').length} queued
             </span>
             <button
               type="button"
               onClick={onToggleOffline}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 isOffline
-                  ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  ? 'bg-emerald-400 text-[#050A0E] hover:bg-emerald-300'
+                  : 'border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20'
               }`}
             >
               {isOffline ? 'Reconnect Mesh' : 'Simulate Offline'}
@@ -145,13 +155,13 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
         <section aria-label="One-Tap Permission Gates" className="lg:col-span-7 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-xl font-semibold text-slate-100">One-Tap Permission Gates</h1>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <h1 className="hud-heading text-xl font-bold text-cyan-50">One-Tap Permission Gates</h1>
+              <p className="text-xs text-cyan-300/70 mt-0.5">
                 Every approval is signed locally with your device ECDSA P-256 key before reaching the host.
               </p>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-[#141B29] border border-slate-800 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-[#04090D] border border-cyan-500/25">
               {(
                 [
                   { id: 'all', label: `All (${gates.length})` },
@@ -169,10 +179,10 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setGateFilter(tab.id)}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     gateFilter === tab.id
-                      ? 'bg-slate-800 text-white'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-cyan-500/20 text-cyan-50 border border-cyan-400/40'
+                      : 'text-cyan-300/70 hover:text-cyan-100 border border-transparent'
                   }`}
                 >
                   {tab.label}
@@ -182,8 +192,8 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
           </div>
 
           {filteredGates.length === 0 ? (
-            <div className="bg-[#141B29] border border-slate-800 rounded-xl p-8 text-center">
-              <p className="text-sm text-slate-300">No permission gates in this filter.</p>
+            <div className="hud-panel p-8 text-center">
+              <p className="text-sm text-cyan-100">No permission gates in this filter.</p>
             </div>
           ) : (
             <div className="space-y-4">
@@ -193,7 +203,7 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
                 return (
                   <article
                     key={gate.id}
-                    className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5 space-y-3.5"
+                    className="hud-panel p-5 space-y-3.5"
                   >
                     <div className="flex items-start justify-between gap-4">
                       <div>
@@ -288,12 +298,12 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
                       <div className="flex items-center gap-2">
                         {gate.status === 'pending' && !isEditing && (
                           <>
-                            <button
+                              <button
                               type="button"
                               disabled={isSigning || isOffline}
                               onClick={() => onRequestGateDecision(gate, 'approved', gate.payload)}
                               aria-label={`Approve ${gate.title}`}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
                             >
                               <Check className="w-3.5 h-3.5" />
                               {isSigning ? 'Signing...' : 'Approve'}
@@ -355,68 +365,99 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
         <div className="lg:col-span-5 space-y-6">
           <section
             aria-label="Active Sub-Agent Missions"
-            className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5 space-y-4"
+            className="hud-panel p-5 space-y-4"
           >
-            <div>
-              <h2 className="text-base font-semibold text-slate-100">Active Sub-Agents</h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Live background workers executing on workstation-atlas.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="hud-heading text-base font-bold text-cyan-50">Active Sub-Agents</h2>
+                <p className="text-xs text-cyan-300/70 mt-0.5">
+                  Real agent runs pushed via <span className="font-mono text-cyan-200">/v1/ingest/turn</span> alongside optional seed examples.
+                </p>
+              </div>
+              {onClearDemoMissions && missions.some((m) => m.source !== 'live') && (
+                <button
+                  type="button"
+                  onClick={() => void onClearDemoMissions()}
+                  className="px-2.5 py-1 text-[11px] font-mono border border-cyan-500/30 bg-[#04090D] text-cyan-200 hover:bg-cyan-500/15 whitespace-nowrap shrink-0"
+                >
+                  Clear Demo Seeds
+                </button>
+              )}
             </div>
 
-            <div className="divide-y divide-slate-800/80">
-              {missions.map((mission) => (
-                <div key={mission.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-medium text-slate-100">{mission.name}</span>
-                    <span className="text-xs font-mono tabular-nums text-slate-400">
-                      {mission.status === 'completed'
-                        ? 'Done'
-                        : mission.status === 'awaiting_gate'
-                          ? 'Paused · Gate'
-                          : `ETA ${mission.etaSeconds}s`}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-400">{mission.task}</p>
-                  <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        mission.status === 'completed'
-                          ? 'bg-emerald-500'
+            {missions.length === 0 ? (
+              <p className="text-xs text-cyan-300/70 py-4 border-t border-cyan-500/15">
+                No active missions. Push a real Cursor or cloud agent turn to <span className="font-mono text-cyan-100">POST /v1/ingest/turn</span> to populate live sub-agent state.
+              </p>
+            ) : (
+              <div className="divide-y divide-cyan-500/15">
+                {missions.map((mission) => (
+                  <div key={mission.id} className="py-3.5 first:pt-0 last:pb-0 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-sm font-medium text-cyan-50 truncate">{mission.name}</span>
+                        <span
+                          className={`font-mono text-[10px] px-1.5 py-0.5 border shrink-0 ${
+                            mission.source === 'live'
+                              ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                              : 'border-cyan-500/20 bg-[#04090D] text-cyan-400/65'
+                          }`}
+                        >
+                          {mission.source === 'live'
+                            ? `LIVE · ${mission.agentSource || 'ingest'}`
+                            : 'DEMO SEED'}
+                        </span>
+                      </div>
+                      <span className="text-xs font-mono tabular-nums text-cyan-300/75 shrink-0">
+                        {mission.status === 'completed'
+                          ? 'Done'
                           : mission.status === 'awaiting_gate'
-                            ? 'bg-amber-500'
-                            : 'bg-blue-500'
-                      }`}
-                      style={{ width: `${mission.progress}%` }}
-                    />
+                            ? 'Paused · Gate'
+                            : `ETA ${mission.etaSeconds}s`}
+                      </span>
+                    </div>
+                    <p className="text-xs text-cyan-200/70">{mission.task}</p>
+                    <div className="w-full h-1.5 bg-cyan-950/80 overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${
+                          mission.status === 'completed'
+                            ? 'bg-emerald-400'
+                            : mission.status === 'awaiting_gate'
+                              ? 'bg-amber-400'
+                              : 'bg-cyan-400'
+                        }`}
+                        style={{ width: `${mission.progress}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-cyan-300/70 font-mono tabular-nums">
+                      <span>
+                        {mission.hostNode}
+                        {mission.ticketKey ? ` · ${mission.ticketKey}` : ''} · GPU {mission.gpuPercent}% · {mission.vramGb} GB VRAM
+                      </span>
+                      <span>{mission.progress}%</span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
-                    <span>
-                      {mission.hostNode} · GPU {mission.gpuPercent}% · {mission.vramGb} GB VRAM
-                    </span>
-                    <span>{mission.progress}%</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
 
           {/* Local-First Offline Command Queue */}
           <section
             aria-label="Local-First Offline Command Queue"
-            className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5 space-y-4"
+            className="hud-panel p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-base font-semibold text-slate-100">Offline Command Queue</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
+                <h2 className="hud-heading text-base font-bold text-cyan-50">Offline Command Queue</h2>
+                <p className="text-xs text-cyan-300/70 mt-0.5">
                   Cached locally in IndexedDB; auto-flushes to {agentName} on reconnect.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={onOpenCommandComposer}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 text-xs font-medium border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
               >
                 Dictate Task
               </button>

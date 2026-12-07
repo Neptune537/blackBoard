@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "OperatorProfile": {
+      "title": "OperatorProfile",
+      "description": "Private operator profile and agent preferences bound strictly to the authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID of the operator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name from Google profile.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional HTTPS avatar URL from Google profile.",
+          "maxLength": 512
+        },
+        "preferredAgentName": {
+          "type": "string",
+          "description": "Customized personal agent name shown in Ask <Agent>.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the operator profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last operator profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "preferredAgentName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OperatorSessionMeta": {
+      "title": "OperatorSessionMeta",
+      "description": "Metadata record of an operator's authenticated agent bridge session.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "description": "Unique bridge session identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the owning operator.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-readable session label.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bridgeUrl": {
+          "type": "string",
+          "description": "Normalized HTTP/HTTPS bridge endpoint URL.",
+          "minLength": 8,
+          "maxLength": 256
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed"],
+          "description": "Lifecycle state of the session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the session was opened."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last session metadata update."
+        }
+      },
+      "required": [
+        "sessionId",
+        "ownerId",
+        "title",
+        "bridgeUrl",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/OperatorProfile"
+      },
+      "description": "Private operator profile document strictly isolated to its owning authenticated user."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/OperatorSessionMeta"
+      },
+      "description": "Operator-scoped bridge session history subcollection gated by the parent user profile."
+    }
+  }
+}

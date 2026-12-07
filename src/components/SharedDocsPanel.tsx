@@ -58,12 +58,12 @@ export const SharedDocsPanel: React.FC<SharedDocsPanelProps> = ({
   return (
     <section
       aria-label="Shared Workspace Documents"
-      className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5 flex flex-col gap-4"
+      className="hud-panel p-5 flex flex-col gap-4"
     >
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">Shared Documents</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <h2 className="hud-heading text-base font-bold text-cyan-50">Shared Documents</h2>
+          <p className="text-xs text-cyan-300/70 mt-0.5">
             Synced live across peers and indexed by {agentName} automatically.
           </p>
         </div>
@@ -74,7 +74,7 @@ export const SharedDocsPanel: React.FC<SharedDocsPanelProps> = ({
             setComposerOpen((v) => !v);
             setError(null);
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-100 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
         >
           {composerOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
           {composerOpen ? 'Close' : 'Add Note'}
@@ -82,7 +82,7 @@ export const SharedDocsPanel: React.FC<SharedDocsPanelProps> = ({
       </div>
 
       {/* Filter Segmented Control */}
-      <div className="flex items-center gap-1 p-1 bg-[#0B0F17] rounded-lg border border-slate-800/80 w-fit">
+      <div className="flex items-center gap-1 p-1 bg-[#04090D] border border-cyan-500/25 w-fit">
         {(
           [
             { id: 'all', label: 'All' },
@@ -95,10 +95,10 @@ export const SharedDocsPanel: React.FC<SharedDocsPanelProps> = ({
             key={tab.id}
             type="button"
             onClick={() => setKindFilter(tab.id)}
-            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               kindFilter === tab.id
-                ? 'bg-slate-800 text-white'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-cyan-500/20 text-cyan-50 border border-cyan-400/40'
+                : 'text-cyan-300/70 hover:text-cyan-100 border border-transparent'
             }`}
           >
             {tab.label}

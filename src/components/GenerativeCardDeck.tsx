@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { Box, Check, Code2, Cpu, GitCompare, MessageSquare, Network } from 'lucide-react';
+import { Box, Check, Code2, Cpu, GitCompare, Network, Sparkles } from 'lucide-react';
 import type {
-  GenerativeAgentMessageCard,
   GenerativeCadCard,
   GenerativeCard,
   GenerativeDiffCard,
@@ -132,11 +131,11 @@ const DiffCardView: React.FC<{
   const [saved, setSaved] = useState(false);
 
   return (
-    <article className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5">
+    <article className="hud-panel p-5">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <GitCompare className="w-3.5 h-3.5 text-blue-400" />
+          <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
+            <GitCompare className="w-3.5 h-3.5 text-cyan-300" />
             <span>Code Diff</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono text-slate-300">{card.filePath}</span>
@@ -188,25 +187,25 @@ const CadCardView: React.FC<{
   onInspectCadIn3D: (card: GenerativeCadCard) => void;
 }> = ({ card, onInspectCadIn3D }) => {
   return (
-    <article className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5">
+    <article className="hud-panel p-5">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Box className="w-3.5 h-3.5 text-blue-400" />
+          <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
+            <Box className="w-3.5 h-3.5 text-cyan-300" />
             <span>3D CAD Preview</span>
             <span aria-hidden="true">·</span>
             <span>{card.material}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{formatShortTime(card.createdAt)}</span>
+            <span className="tabular-nums">{formatShortTime(card.createdAt)}</span>
           </div>
-          <h3 className="mt-1.5 text-base font-semibold text-slate-100">{card.title}</h3>
-          <p className="mt-1 text-sm text-slate-400 leading-relaxed">{card.summary}</p>
+          <h3 className="hud-heading mt-1.5 text-base font-bold text-cyan-50">{card.title}</h3>
+          <p className="mt-1 text-sm text-cyan-200/70 leading-relaxed">{card.summary}</p>
         </div>
 
         <button
           type="button"
           onClick={() => onInspectCadIn3D(card)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 transition-colors whitespace-nowrap shrink-0"
         >
           <Box className="w-3.5 h-3.5" />
           Open in 3D Viewfinder
@@ -307,39 +306,13 @@ const TelemetryCardView: React.FC<{ card: GenerativeTelemetryCard }> = ({ card }
   );
 };
 
-const AgentMessageCardView: React.FC<{ card: GenerativeAgentMessageCard }> = ({ card }) => {
-  const roleLabel =
-    card.role === 'user' ? 'Operator' : card.role === 'system' ? 'System' : card.agentName || 'Agent';
-  const sourceLabel =
-    card.source === 'bridge' ? 'Office Live bridge' : card.source === 'api' ? 'Agent API' : 'WebSocket';
-
-  return (
-    <article className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5">
-      <div className="flex items-center gap-2 text-xs text-slate-400">
-        <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
-        <span>Agent Turn</span>
-        <span aria-hidden="true">·</span>
-        <span className="text-slate-300">{roleLabel}</span>
-        <span aria-hidden="true">·</span>
-        <span className="font-mono text-slate-500">{sourceLabel}</span>
-        <span aria-hidden="true">·</span>
-        <span className="font-mono tabular-nums">{formatShortTime(card.createdAt)}</span>
-      </div>
-      <h3 className="mt-1.5 text-base font-semibold text-slate-100">{card.title}</h3>
-      <p className="mt-2 text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">{card.content}</p>
-    </article>
-  );
-};
-
 export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
   agentName,
   cards,
   onInspectCadIn3D,
   onSaveDiffAsDoc,
 }) => {
-  const [filter, setFilter] = useState<
-    'all' | 'summary' | 'diff' | 'cad' | 'telemetry' | 'agent'
-  >('all');
+  const [filter, setFilter] = useState<'all' | 'summary' | 'diff' | 'cad' | 'telemetry'>('all');
 
   const filtered = filter === 'all' ? cards : cards.filter((c) => c.type === filter);
 
@@ -347,17 +320,16 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
     <section aria-label={`${agentName} Generative UI Cards`} className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-slate-100">{agentName} Interactive Feed</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Structured diffs, 3D CAD previews, live agent turns, and session memory graphs synthesized from the board.
+          <h2 className="hud-heading text-base font-bold text-cyan-50">{agentName} Interactive Feed</h2>
+          <p className="text-xs text-cyan-300/70 mt-0.5">
+            Structured diffs, 3D CAD previews, and session memory graphs synthesized from the board.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-[#141B29] border border-slate-800 rounded-lg">
+        <div className="flex items-center gap-1 p-1 bg-[#04090D] border border-cyan-500/25">
           {(
             [
               { id: 'all', label: 'All' },
-              { id: 'agent', label: 'Agent' },
               { id: 'summary', label: 'Summaries' },
               { id: 'diff', label: 'Diffs' },
               { id: 'cad', label: '3D CAD' },
@@ -368,10 +340,10 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 filter === tab.id
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-cyan-500/20 text-cyan-50 border border-cyan-400/40'
+                  : 'text-cyan-300/70 hover:text-cyan-100 border border-transparent'
               }`}
             >
               {tab.label}
@@ -381,10 +353,10 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-[#141B29] border border-slate-800 rounded-xl p-8 text-center">
-          <p className="text-sm text-slate-300">No cards in this view yet.</p>
-          <p className="mt-1 text-xs text-slate-400">
-            Circle a component on the Blackboard, connect the Office Live bridge for a ticking inbox, or ask {agentName} to generate a diff, CAD model, or summary.
+        <div className="hud-panel p-8 text-center">
+          <p className="text-sm text-cyan-100">No cards in this view yet.</p>
+          <p className="mt-1 text-xs text-cyan-300/70">
+            Circle a component on the Blackboard or ask {agentName} to generate a diff, CAD model, or summary.
           </p>
         </div>
       ) : (
@@ -400,20 +372,37 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
               return <TelemetryCardView key={card.id} card={card} />;
             }
             if (card.type === 'agent') {
-              return <AgentMessageCardView key={card.id} card={card} />;
+              return (
+                <article key={card.id} className="hud-panel p-5">
+                  <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                    <span>{card.agentName || 'Bridge Agent'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="uppercase">{card.role}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{formatShortTime(card.createdAt)}</span>
+                  </div>
+                  <h3 className="hud-heading mt-1.5 text-base font-bold text-cyan-50">
+                    {card.title}
+                  </h3>
+                  <p className="mt-1.5 text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    {card.content}
+                  </p>
+                </article>
+              );
             }
             return (
               <article
                 key={card.id}
-                className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5"
+                className="hud-panel p-5"
               >
-                <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <Network className="w-3.5 h-3.5 text-blue-400" />
+                <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
+                  <Network className="w-3.5 h-3.5 text-cyan-300" />
                   <span>Session Summary</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{formatShortTime(card.createdAt)}</span>
+                  <span className="tabular-nums">{formatShortTime(card.createdAt)}</span>
                 </div>
-                <h3 className="mt-1.5 text-base font-semibold text-slate-100">{card.title}</h3>
+                <h3 className="hud-heading mt-1.5 text-base font-bold text-cyan-50">{card.title}</h3>
                 <p className="mt-1.5 text-sm text-slate-300 leading-relaxed">{card.overview}</p>
 
                 {card.keyDecisions.length > 0 && (

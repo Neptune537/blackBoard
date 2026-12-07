@@ -85,9 +85,16 @@ export interface BridgeMessage {
 
 export interface BridgeHealthInfo {
   reachable: boolean;
+  mode?: 'builtin' | 'external';
   googleClientId?: string;
+  firebaseAuthSupported?: boolean;
+  firebaseProjectId?: string;
   agentName?: string;
   officeLiveStatus?: string;
+  sseSupported?: boolean;
+  operatorClaimed?: boolean;
+  envIngestTokenConfigured?: boolean;
+  ingestEndpoint?: string;
   probedEndpoint?: string;
   error?: string;
 }
@@ -266,10 +273,43 @@ export function normalizeBridgeMessages(raw: unknown): BridgeMessage[] {
   return out;
 }
 
+export interface AgentTurnIngestInput {
+  sessionId?: string;
+  source?: string;
+  agentName?: string;
+  role?: 'user' | 'assistant' | 'system';
+  content: string;
+  projectKey?: string;
+  ticketKey?: string;
+  mission?: {
+    id?: string;
+    name?: string;
+    task?: string;
+    status?: 'running' | 'awaiting_gate' | 'completed' | 'queued';
+    progress?: number;
+    etaSeconds?: number;
+    gpuPercent?: number;
+    vramGb?: number;
+    hostNode?: string;
+  };
+  telemetry?: {
+    hostName?: string;
+    cpuPercent?: number;
+    ramUsedGb?: number;
+    ramTotalGb?: number;
+    gpuPercent?: number;
+    vramUsedGb?: number;
+    vramTotalGb?: number;
+  };
+}
+
 export interface AgentBridgeClient {
   baseUrl: string;
   checkHealth: () => Promise<BridgeHealthInfo>;
   exchangeGoogleIdToken: (idToken: string) => Promise<BridgeAuthResult>;
+  exchangeFirebaseIdToken: (idToken: string) => Promise<BridgeAuthResult>;
+  claimOperatorPasscode: (passcode: string) => Promise<BridgeAuthResult>;
+  exchangeOperatorToken: (passcode: string) => Promise<BridgeAuthResult>;
   createSession: (
     sessionToken: string,
     metadata?: { title?: string; workspace?: string },
@@ -280,6 +320,8 @@ export interface AgentBridgeClient {
     content: string,
   ) => Promise<BridgeMessage[]>;
   listMessages: (sessionToken: string, sessionId: string) => Promise<BridgeMessage[]>;
+  issueStreamTicket: (sessionToken: string, sessionId: string) => Promise<string | null>;
+  ingestAgentTurn: (sessionToken: string, payload: AgentTurnIngestInput) => Promise<unknown>;
 }
 
 export interface BridgeFeedCardInput {
@@ -388,9 +430,16 @@ export function createAgentBridgeClient(
         '/healthz',
       ];
       let reachable = false;
+      let mode: 'builtin' | 'external' | undefined;
       let googleClientId: string | undefined;
+      let firebaseAuthSupported: boolean | undefined;
+      let firebaseProjectId: string | undefined;
       let agentName: string | undefined;
       let officeLiveStatus: string | undefined;
+      let sseSupported: boolean | undefined;
+      let operatorClaimed: boolean | undefined;
+      let envIngestTokenConfigured: boolean | undefined;
+      let ingestEndpoint: string | undefined;
       let probedEndpoint: string | undefined;
 
       for (const path of probeEndpoints) {
@@ -406,9 +455,16 @@ export function createAgentBridgeClient(
           if (res.ok) {
             const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
             if (data) {
+              if (data.mode === 'builtin') mode = 'builtin';
               const cid = data.google_client_id ?? data.googleClientId ?? data.client_id;
               if (typeof cid === 'string' && cid.trim()) {
                 googleClientId = cid.trim();
+              }
+              if (typeof data.firebase_auth_supported === 'boolean') {
+                firebaseAuthSupported = data.firebase_auth_supported;
+              }
+              if (typeof data.firebase_project_id === 'string' && data.firebase_project_id.trim()) {
+                firebaseProjectId = data.firebase_project_id.trim();
               }
               const an = data.agent_name ?? data.agentName;
               if (typeof an === 'string' && an.trim()) {
@@ -418,9 +474,21 @@ export function createAgentBridgeClient(
               if (typeof ol === 'string' && ol.trim()) {
                 officeLiveStatus = ol.trim();
               }
+              if (typeof data.sse_supported === 'boolean') {
+                sseSupported = data.sse_supported;
+              }
+              if (typeof data.operator_claimed === 'boolean') {
+                operatorClaimed = data.operator_claimed;
+              }
+              if (typeof data.env_ingest_token_configured === 'boolean') {
+                envIngestTokenConfigured = data.env_ingest_token_configured;
+              }
+              if (typeof data.ingest_endpoint === 'string' && data.ingest_endpoint.trim()) {
+                ingestEndpoint = data.ingest_endpoint.trim();
+              }
             }
           }
-          if (reachable && googleClientId) break;
+          if (reachable && (googleClientId || mode === 'builtin')) break;
         } catch {
           // Try next probe endpoint
         }
@@ -429,11 +497,24 @@ export function createAgentBridgeClient(
       if (!reachable) {
         return {
           reachable: false,
-          error: `Could not reach bridge at ${baseUrl}. Ensure studio_website_agent_bridge is running with BRIDGE_CORS_ORIGIN allowing this origin.`,
+          error: `Could not reach bridge at ${baseUrl}. Switch to the Built-in Same-Origin Bridge or start studio_website_agent_bridge with BRIDGE_CORS_ORIGIN allowing this origin.`,
         };
       }
 
-      return { reachable: true, googleClientId, agentName, officeLiveStatus, probedEndpoint };
+      return {
+        reachable: true,
+        mode: mode ?? 'external',
+        googleClientId,
+        firebaseAuthSupported,
+        firebaseProjectId,
+        agentName,
+        officeLiveStatus,
+        sseSupported,
+        operatorClaimed,
+        envIngestTokenConfigured,
+        ingestEndpoint,
+        probedEndpoint,
+      };
     },
 
     async exchangeGoogleIdToken(idToken: string): Promise<BridgeAuthResult> {
@@ -449,12 +530,51 @@ export function createAgentBridgeClient(
       return extractAuthSession(data);
     },
 
+    async exchangeFirebaseIdToken(idToken: string): Promise<BridgeAuthResult> {
+      if (!idToken || idToken.trim().length < 10) {
+        throw new Error('A valid Firebase ID token is required.');
+      }
+      const res = await fetchImpl(`${baseUrl}/v1/auth/firebase`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ id_token: idToken.trim() }),
+      });
+      const data = await parseJsonOrError(res);
+      return extractAuthSession(data);
+    },
+
+    async claimOperatorPasscode(passcode: string): Promise<BridgeAuthResult> {
+      if (!passcode || passcode.trim().length < 8) {
+        throw new Error('Choose an operator ingest passcode of at least 8 characters.');
+      }
+      const res = await fetchImpl(`${baseUrl}/v1/auth/claim-operator`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() }),
+      });
+      const data = await parseJsonOrError(res);
+      return extractAuthSession(data);
+    },
+
+    async exchangeOperatorToken(passcode: string): Promise<BridgeAuthResult> {
+      if (!passcode || passcode.trim().length < 4) {
+        throw new Error('Enter your operator passcode or AGENT_INGEST_TOKEN.');
+      }
+      const res = await fetchImpl(`${baseUrl}/v1/auth/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ passcode: passcode.trim() }),
+      });
+      const data = await parseJsonOrError(res);
+      return extractAuthSession(data);
+    },
+
     async createSession(
       sessionToken: string,
       metadata?: { title?: string; workspace?: string },
     ): Promise<BridgeSessionInfo> {
       if (!sessionToken.trim()) {
-        throw new Error('Sign in with Google first to obtain a bridge session token.');
+        throw new Error('Sign in first to obtain a bridge session token.');
       }
       const res = await fetchImpl(`${baseUrl}/v1/sessions`, {
         method: 'POST',
@@ -518,6 +638,75 @@ export function createAgentBridgeClient(
       );
       const data = await parseJsonOrError(res);
       return normalizeBridgeMessages(data);
+    },
+
+    async issueStreamTicket(sessionToken: string, sessionId: string): Promise<string | null> {
+      if (!sessionToken.trim() || !sessionId.trim()) return null;
+      try {
+        const res = await fetchImpl(
+          `${baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/stream-ticket`,
+          {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${sessionToken}`,
+            },
+          },
+        );
+        if (!res.ok) return null;
+        const data = (await res.json().catch(() => null)) as { ticket?: string } | null;
+        return typeof data?.ticket === 'string' && data.ticket.trim() ? data.ticket.trim() : null;
+      } catch {
+        return null;
+      }
+    },
+
+    async ingestAgentTurn(sessionToken: string, payload: AgentTurnIngestInput): Promise<unknown> {
+      if (!sessionToken.trim()) {
+        throw new Error('Active Bearer session token or AGENT_INGEST_TOKEN required.');
+      }
+      const res = await fetchImpl(`${baseUrl}/v1/ingest/turn`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          session_id: payload.sessionId,
+          source: payload.source ?? 'cursor-agent',
+          agent_name: payload.agentName,
+          role: payload.role ?? 'assistant',
+          content: payload.content,
+          project_key: payload.projectKey,
+          ticket_key: payload.ticketKey,
+          mission: payload.mission
+            ? {
+                id: payload.mission.id,
+                name: payload.mission.name,
+                task: payload.mission.task,
+                status: payload.mission.status,
+                progress: payload.mission.progress,
+                eta_seconds: payload.mission.etaSeconds,
+                gpu_percent: payload.mission.gpuPercent,
+                vram_gb: payload.mission.vramGb,
+                host_node: payload.mission.hostNode,
+              }
+            : undefined,
+          telemetry: payload.telemetry
+            ? {
+                host_name: payload.telemetry.hostName,
+                cpu_percent: payload.telemetry.cpuPercent,
+                ram_used_gb: payload.telemetry.ramUsedGb,
+                ram_total_gb: payload.telemetry.ramTotalGb,
+                gpu_percent: payload.telemetry.gpuPercent,
+                vram_used_gb: payload.telemetry.vramUsedGb,
+                vram_total_gb: payload.telemetry.vramTotalGb,
+              }
+            : undefined,
+        }),
+      });
+      return parseJsonOrError(res);
     },
   };
 }

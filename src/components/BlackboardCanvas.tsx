@@ -34,11 +34,11 @@ export const SAMPLE_BACKDROPS = [
 ] as const;
 
 const SWATCHES = [
+  { name: 'Hologram Cyan', value: '#00E5FF' },
   { name: 'Chalk White', value: '#F8FAFC' },
-  { name: 'Blueprint Blue', value: '#60A5FA' },
-  { name: 'Caution Amber', value: '#F59E0B' },
+  { name: 'Caution Amber', value: '#FFB020' },
   { name: 'Nominal Emerald', value: '#34D399' },
-  { name: 'Alert Crimson', value: '#F87171' },
+  { name: 'Alert Crimson', value: '#FF3B5C' },
 ];
 
 interface BlackboardCanvasProps {
@@ -313,10 +313,10 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
   return (
     <section
       aria-label="Collaborative Blackboard Sketching Canvas"
-      className="flex flex-col bg-[#141B29] border border-slate-800/90 rounded-xl overflow-hidden"
+      className="flex flex-col hud-panel overflow-hidden"
     >
       {/* Top Workspace Action Strip */}
-      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-800/80">
+      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-cyan-500/20">
         <div className="flex items-center gap-1" role="toolbar" aria-label="Drawing tools">
           {tools.map((item) => {
             const active = tool === item.id;
@@ -328,10 +328,10 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
                 aria-label={item.label}
                 aria-pressed={active}
                 title={item.label}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    ? 'bg-cyan-400 text-[#050A0E] font-semibold'
+                    : 'text-cyan-200/80 hover:bg-cyan-500/15 hover:text-cyan-50'
                 }`}
               >
                 {item.icon}
@@ -418,10 +418,10 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
       </div>
 
       {/* Bottom Sensor & Jarvis Action Bar */}
-      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 border-t border-slate-800/80 bg-[#111827]/70">
+      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-3.5 py-2.5 border-t border-cyan-500/20 bg-[#04090D]/80">
         <div className="flex flex-wrap items-center gap-1">
-          <span className="text-xs text-slate-400 mr-1 flex items-center gap-1.5 whitespace-nowrap">
-            <Camera className="w-3.5 h-3.5 text-slate-400" />
+          <span className="text-xs font-mono text-cyan-300/75 mr-1 flex items-center gap-1.5 whitespace-nowrap">
+            <Camera className="w-3.5 h-3.5 text-cyan-300" />
             Feed:
           </span>
           {SAMPLE_BACKDROPS.map((item) => {
@@ -431,10 +431,10 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onBackdropChange(item.url)}
-                className={`px-2 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-slate-700 text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
+                    ? 'bg-cyan-500/20 text-cyan-50 border border-cyan-400/40'
+                    : 'text-cyan-300/70 hover:text-cyan-100 hover:bg-cyan-500/10 border border-transparent'
                 }`}
               >
                 {item.label}
@@ -451,7 +451,7 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-cyan-200 hover:text-cyan-50 hover:bg-cyan-500/10 transition-colors whitespace-nowrap shrink-0"
           >
             <Upload className="w-3.5 h-3.5" />
             Upload
@@ -463,7 +463,7 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
             type="button"
             disabled={isBusy}
             onClick={() => onSummarizeSession(captureSnapshot())}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-cyan-100 border border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <ImageIcon className="w-3.5 h-3.5" />
             Summarize Session
@@ -472,7 +472,7 @@ export const BlackboardCanvas: React.FC<BlackboardCanvasProps> = ({
             type="button"
             disabled={isBusy}
             onClick={() => onAnalyzeWithJarvis(captureSnapshot())}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#050A0E] bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" />
             Analyze Sketch

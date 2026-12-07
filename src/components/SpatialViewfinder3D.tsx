@@ -556,24 +556,24 @@ export const SpatialViewfinder3D: React.FC<SpatialViewfinder3DProps> = ({
     <div
       data-testid="spatial-3d-viewport"
       data-state={webglUnavailable ? 'fallback' : 'active'}
-      className="relative w-full h-[calc(100vh-148px)] min-h-[540px] rounded-xl overflow-hidden border border-slate-800 bg-[#0B0F17]"
+      className="relative w-full h-[calc(100vh-210px)] min-h-[520px] overflow-hidden border border-cyan-500/30 bg-[#050A0E]"
     >
       {/* Dedicated empty mount div for WebGL canvas */}
       <div ref={mountRef} className="w-full h-full" />
 
       {webglUnavailable && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0B0F17]">
-          <Box className="w-10 h-10 text-slate-400 mb-3" />
-          <h2 className="text-base font-semibold text-slate-100">
+        <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#050A0E]">
+          <Box className="w-10 h-10 text-cyan-300 mb-3" />
+          <h2 className="hud-heading text-base font-bold text-cyan-50">
             3D Spatial Viewfinder Unavailable
           </h2>
-          <p className="mt-1 text-sm text-slate-400 max-w-md">
+          <p className="mt-1 text-sm text-cyan-200/75 max-w-md">
             WebGL rendering is suspended in this browser context. Return to the 2D Blackboard to continue sketching and dispatching agent commands.
           </p>
           <button
             type="button"
             onClick={onReturnToBoard}
-            className="mt-4 px-4 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500"
+            className="mt-4 px-4 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300"
           >
             Return to Blackboard
           </button>
@@ -581,12 +581,14 @@ export const SpatialViewfinder3D: React.FC<SpatialViewfinder3DProps> = ({
       )}
 
       {/* Minimal Top-Left Spec Label (Zero Side-Panel Clutter, No backdrop-blur over WebGL) */}
-      <div className="pointer-events-none absolute top-4 left-4 z-10 px-3.5 py-2 rounded-lg bg-[#0F172A]/90 border border-slate-700/80">
-        <div className="text-xs font-semibold text-slate-100">Spatial Studio · {avatars.length} Active Avatars</div>
-        <div className="text-[11px] text-slate-400 mt-0.5">
+      <div className="pointer-events-none absolute top-4 left-4 z-10 px-3.5 py-2 bg-[#050E16]/92 border border-cyan-400/35">
+        <div className="hud-heading text-xs font-bold text-cyan-100">
+          Spatial Studio · {avatars.length} Active Avatars
+        </div>
+        <div className="font-mono text-[11px] text-cyan-300/75 mt-0.5">
           {activeCadCard
             ? `CAD Loaded: ${activeCadCard.title} (${activeCadCard.dimensionsMm.x}×${activeCadCard.dimensionsMm.y}×${activeCadCard.dimensionsMm.z}mm)`
-            : 'WASD / Arrows or double-click floor to move your avatar · Drag to orbit'}
+            : 'Drag to orbit · Scroll / pinch to scale · WASD or double-click floor to walk'}
         </div>
       </div>
 
@@ -597,14 +599,14 @@ export const SpatialViewfinder3D: React.FC<SpatialViewfinder3DProps> = ({
           onClick={() => setDockCollapsed((v) => !v)}
           aria-expanded={!dockCollapsed}
           aria-label={dockCollapsed ? 'Show 3D spatial controls' : 'Hide 3D spatial controls'}
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-t-lg bg-[#0F172A]/95 border border-b-0 border-slate-700/80 text-[11px] font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 px-3 py-1 bg-[#050E16]/95 border border-b-0 border-cyan-400/35 text-[11px] font-mono text-cyan-200 hover:text-cyan-50 transition-colors whitespace-nowrap"
         >
           {dockCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           {dockCollapsed ? 'Show Controls (H)' : 'Hide Controls (H)'}
         </button>
 
         {!dockCollapsed && (
-          <div className="flex flex-wrap md:flex-nowrap items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#0F172A]/95 border border-slate-700/80 shadow-xl">
+          <div className="flex flex-wrap md:flex-nowrap items-center justify-center gap-2 px-3 py-2 bg-[#050E16]/95 border border-cyan-400/35 shadow-xl">
             <div className="flex items-center gap-1" role="group" aria-label="Camera presets">
               {(
                 [
@@ -620,10 +622,10 @@ export const SpatialViewfinder3D: React.FC<SpatialViewfinder3DProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => selectPreset(item.id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                        ? 'bg-cyan-400 text-[#050A0E] font-semibold'
+                        : 'text-cyan-200/80 hover:text-cyan-50 hover:bg-cyan-500/15'
                     }`}
                   >
                     {item.icon}
@@ -633,17 +635,17 @@ export const SpatialViewfinder3D: React.FC<SpatialViewfinder3DProps> = ({
               })}
             </div>
 
-            <div className="hidden lg:block h-4 w-px bg-slate-700" aria-hidden="true" />
+            <div className="hidden lg:block h-4 w-px bg-cyan-500/25" aria-hidden="true" />
 
-            <div className="hidden lg:flex items-center gap-1.5 text-xs text-slate-400 px-1 whitespace-nowrap">
-              <Move className="w-3.5 h-3.5 text-slate-400" />
-              <span>WASD to walk</span>
+            <div className="hidden lg:flex items-center gap-1.5 font-mono text-xs text-cyan-300/75 px-1 whitespace-nowrap">
+              <Move className="w-3.5 h-3.5 text-cyan-400" />
+              <span>WASD / Pinch-Zoom</span>
             </div>
 
             <button
               type="button"
               onClick={onReturnToBoard}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="px-2.5 py-1.5 text-xs font-medium border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20 transition-colors whitespace-nowrap shrink-0"
             >
               Edit 2D Board
             </button>

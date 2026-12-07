@@ -19,6 +19,13 @@ interface SecurityAuditViewProps {
     latestHash: string;
     reason?: string;
   }>;
+  autoTickEnabled?: boolean;
+  pollIntervalMs?: number;
+  bridgeStreamMode?: 'idle' | 'sse' | 'poll' | 'sse+poll';
+  bridgeTickCount?: number;
+  lastBridgeTickAt?: number | null;
+  onToggleAutoTick?: () => void;
+  onChangePollInterval?: (ms: number) => void;
 }
 
 export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
@@ -31,6 +38,13 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
   onUpdateBridgeState,
   onRotateKeypair,
   onVerifyLedger,
+  autoTickEnabled,
+  pollIntervalMs,
+  bridgeStreamMode,
+  bridgeTickCount,
+  lastBridgeTickAt,
+  onToggleAutoTick,
+  onChangePollInterval,
 }) => {
   const [rotating, setRotating] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -67,26 +81,33 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
         onRenameAgent={onRenameAgent}
         bridgeState={bridgeState}
         onUpdateBridgeState={onUpdateBridgeState}
+        autoTickEnabled={autoTickEnabled}
+        pollIntervalMs={pollIntervalMs}
+        bridgeStreamMode={bridgeStreamMode}
+        bridgeTickCount={bridgeTickCount}
+        lastBridgeTickAt={lastBridgeTickAt}
+        onToggleAutoTick={onToggleAutoTick}
+        onChangePollInterval={onChangePollInterval}
       />
 
       {/* Zero-Trust Hardware Enclave Summary */}
       <section
         aria-label="Zero-Trust Hardware Enclave Pairing"
-        className="bg-[#141B29] border border-slate-800/90 rounded-xl p-6"
+        className="hud-panel p-6"
       >
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <KeyRound className="w-3.5 h-3.5 text-blue-400" />
+            <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
+              <KeyRound className="w-3.5 h-3.5 text-cyan-300" />
               <span>Zero-Trust Hardware Bridge</span>
               <span aria-hidden="true">·</span>
               <span
                 className={
                   pairingStatus === 'paired'
-                    ? 'text-emerald-400 font-medium'
+                    ? 'text-emerald-300 font-medium'
                     : pairingStatus === 'error'
-                      ? 'text-red-400 font-medium'
-                      : 'text-amber-400 font-medium'
+                      ? 'text-rose-400 font-medium'
+                      : 'text-amber-300 font-medium'
                 }
               >
                 {pairingStatus === 'paired'
@@ -96,10 +117,10 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                     : 'Pairing...'}
               </span>
             </div>
-            <h1 className="mt-1.5 text-xl font-semibold text-slate-100">
+            <h1 className="hud-heading mt-1.5 text-xl font-bold text-cyan-50">
               Cryptographic Device Identity
             </h1>
-            <p className="mt-1 text-sm text-slate-400 max-w-2xl leading-relaxed">
+            <p className="mt-1 text-sm text-cyan-200/70 max-w-2xl leading-relaxed">
               This companion holds a non-extractable ECDSA P-256 private key in the browser Web Crypto enclave. Every permission gate tap is signed locally and verified on the host server before execution.
             </p>
           </div>
@@ -138,14 +159,14 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       {/* Tamper-Proof Hash-Chained Session Audit Ledger */}
       <section
         aria-label="Tamper-Proof Session Audit Log"
-        className="bg-[#141B29] border border-slate-800/90 rounded-xl overflow-hidden"
+        className="hud-panel overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-slate-800/80">
+        <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-4 border-b border-cyan-500/20">
           <div>
-            <h2 className="text-base font-semibold text-slate-100">
+            <h2 className="hud-heading text-base font-bold text-cyan-50">
               Tamper-Proof Session Audit Log
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <p className="text-xs text-cyan-300/70 mt-0.5">
               Append-only SHA-256 hash chain recording device pairings, biometric verifications, and signed approvals.
             </p>
           </div>
@@ -154,7 +175,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             type="button"
             disabled={verifying}
             onClick={handleVerify}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             {verifying ? 'Verifying Chain...' : 'Verify Ledger Integrity'}

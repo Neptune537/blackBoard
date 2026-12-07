@@ -1,17 +1,23 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  Check,
   CheckCircle2,
   Circle,
+  Copy,
+  KeyRound,
   Link2,
   LogOut,
+  Pause,
+  Play,
   PlusCircle,
+  Radio,
   RefreshCw,
   Send,
   Sparkles,
   Terminal,
 } from 'lucide-react';
 import {
-  BRIDGE_INBOX_POLL_MS,
   createAgentBridgeClient,
   DEFAULT_BRIDGE_URL,
   formatAskAgentLabel,
@@ -24,6 +30,13 @@ import {
   type BridgeMessage,
   type BridgeSessionInfo,
 } from '../utils/agentBridge';
+import {
+  FIREBASE_PROJECT_ID,
+  recordOperatorSessionMeta,
+  signInWithFirebaseGoogle,
+  signOutFirebase,
+  syncOperatorProfile,
+} from '../firebase';
 
 declare global {
   interface Window {
@@ -64,6 +77,13 @@ interface AgentBridgePanelProps {
   onRenameAgent: (nextName: string) => void;
   bridgeState: ActiveBridgeState;
   onUpdateBridgeState: React.Dispatch<React.SetStateAction<ActiveBridgeState>>;
+  autoTickEnabled?: boolean;
+  pollIntervalMs?: number;
+  bridgeStreamMode?: 'idle' | 'sse' | 'poll' | 'sse+poll';
+  bridgeTickCount?: number;
+  lastBridgeTickAt?: number | null;
+  onToggleAutoTick?: () => void;
+  onChangePollInterval?: (ms: number) => void;
 }
 
 const ENV_GOOGLE_CLIENT_ID =
@@ -74,12 +94,20 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
   onRenameAgent,
   bridgeState,
   onUpdateBridgeState,
+  autoTickEnabled = true,
+  pollIntervalMs = 3000,
+  bridgeStreamMode = 'idle',
+  bridgeTickCount = 0,
+  lastBridgeTickAt = null,
+  onToggleAutoTick,
+  onChangePollInterval,
 }) => {
   const displayAgent = normalizeAgentName(agentName);
   const [agentNameInput, setAgentNameInput] = useState(displayAgent);
   const [urlInput, setUrlInput] = useState(bridgeState.bridgeUrl || DEFAULT_BRIDGE_URL);
   const [manualClientId, setManualClientId] = useState<string>(() => loadSavedGoogleClientId());
   const [clientIdDraft, setClientIdDraft] = useState<string>(() => loadSavedGoogleClientId());
+  const [operatorPasscode, setOperatorPasscode] = useState('');
   const [health, setHealth] = useState<BridgeHealthInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -88,11 +116,17 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
   const [messageInput, setMessageInput] = useState('');
   const [roundTripVerified, setRoundTripVerified] = useState(false);
 
+  // Real Cursor / Cloud Agent Turn Ingest quick tester
+  const [ingestSource, setIngestSource] = useState('cursor-agent');
+  const [ingestTicketKey, setIngestTicketKey] = useState('ROBO-101');
+  const [ingestContent, setIngestContent] = useState(
+    'Verified STM32 PID duty-cycle clamp and pushed 20 passing unit tests.',
+  );
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
   const gisContainerRef = useRef<HTMLDivElement | null>(null);
   const [gisReady, setGisReady] = useState(false);
   const autoProbedRef = useRef(false);
-  const [inboxLive, setInboxLive] = useState(false);
-  const pollInFlightRef = useRef(false);
 
   useEffect(() => {
     setAgentNameInput(displayAgent);
@@ -102,6 +136,62 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
     health?.googleClientId || ENV_GOOGLE_CLIENT_ID || manualClientId;
   const currentOrigin =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173';
+
+  const handleFirebaseGoogleSignIn = async () => {
+    setBusyAction('firebase-auth');
+    setError(null);
+    setNotice(null);
+    try {
+      const { user, firebaseIdToken, googleOAuthIdToken } = await signInWithFirebaseGoogle();
+      const synced = await syncOperatorProfile(user, displayAgent).catch(() => null);
+      if (synced?.preferredAgentName && synced.preferredAgentName !== displayAgent) {
+        onRenameAgent(synced.preferredAgentName);
+      }
+
+      const client = createAgentBridgeClient(bridgeState.bridgeUrl);
+      const auth =
+        health?.mode === 'external' && googleOAuthIdToken
+          ? await client.exchangeGoogleIdToken(googleOAuthIdToken)
+          : await client.exchangeFirebaseIdToken(firebaseIdToken);
+      const sessionTitle = 'Blackboard Live Agent Inbox';
+      const session = await client.createSession(auth.sessionToken, {
+        title: sessionTitle,
+        workspace: 'blackboard',
+      });
+      const messages = await client
+        .listMessages(auth.sessionToken, session.sessionId)
+        .catch(() => []);
+      const discoveredAgent = session.agentName || auth.agentName;
+      if (discoveredAgent) {
+        onRenameAgent(discoveredAgent);
+      }
+
+      void recordOperatorSessionMeta(
+        user,
+        session.sessionId,
+        sessionTitle,
+        bridgeState.bridgeUrl,
+      ).catch(() => {});
+
+      onUpdateBridgeState((prev) => ({
+        ...prev,
+        auth,
+        session,
+        messages,
+      }));
+      setHealth((prev) => ({ ...(prev ?? { reachable: true }), reachable: true }));
+      setNotice(
+        `Signed in with Google (${user.email}) and opened live auto-ticking session ${session.sessionId}.`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setError(msg);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const handleExchangeIdToken = useCallback(
     async (idToken: string) => {
@@ -184,62 +274,6 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
     void handleCheckBridge(bridgeState.bridgeUrl, true);
   }, [bridgeState.bridgeUrl, handleCheckBridge]);
 
-  // Auto-tick inbox: poll listMessages ~1.5s while a bridge session is active (no SSE on bridge).
-  useEffect(() => {
-    const sessionToken = bridgeState.auth?.sessionToken;
-    const sessionId = bridgeState.session?.sessionId;
-    const bridgeUrl = bridgeState.bridgeUrl;
-    if (!sessionToken || !sessionId) {
-      setInboxLive(false);
-      return;
-    }
-
-    let cancelled = false;
-    setInboxLive(true);
-
-    const pollOnce = async () => {
-      if (cancelled || pollInFlightRef.current) return;
-      pollInFlightRef.current = true;
-      try {
-        const client = createAgentBridgeClient(bridgeUrl);
-        const messages = await client.listMessages(sessionToken, sessionId);
-        if (cancelled) return;
-        onUpdateBridgeState((prev) => {
-          // Drop updates if the session changed mid-poll
-          if (prev.session?.sessionId !== sessionId || prev.auth?.sessionToken !== sessionToken) {
-            return prev;
-          }
-          const prevIds = prev.messages.map((m) => m.id).join('|');
-          const nextIds = messages.map((m) => m.id).join('|');
-          if (prevIds === nextIds && prev.messages.length === messages.length) {
-            return prev;
-          }
-          return { ...prev, messages };
-        });
-      } catch {
-        // Soft-fail: keep polling; manual Refresh still available for hard errors
-      } finally {
-        pollInFlightRef.current = false;
-      }
-    };
-
-    void pollOnce();
-    const timer = window.setInterval(() => {
-      void pollOnce();
-    }, BRIDGE_INBOX_POLL_MS);
-
-    return () => {
-      cancelled = true;
-      setInboxLive(false);
-      window.clearInterval(timer);
-    };
-  }, [
-    bridgeState.auth?.sessionToken,
-    bridgeState.session?.sessionId,
-    bridgeState.bridgeUrl,
-    onUpdateBridgeState,
-  ]);
-
   // Render official Google Identity Services button whenever client_id & GIS script are ready
   useEffect(() => {
     if (bridgeState.auth || !effectiveClientId || !gisContainerRef.current) {
@@ -306,6 +340,100 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
     if (saved) {
       setNotice('Saved public Google OAuth Web Client ID. Sign in with Google below.');
       setError(null);
+    }
+  };
+
+  const handleOperatorAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = operatorPasscode.trim();
+    if (trimmed.length < 8) {
+      setError('Enter an operator passcode / ingest token of at least 8 characters.');
+      return;
+    }
+    setBusyAction('operator_auth');
+    setError(null);
+    setNotice(null);
+    try {
+      const client = createAgentBridgeClient(bridgeState.bridgeUrl);
+      const isClaim = !health?.operatorClaimed && !health?.envIngestTokenConfigured;
+      const auth = isClaim
+        ? await client.claimOperatorPasscode(trimmed)
+        : await client.exchangeOperatorToken(trimmed);
+      const session = await client.createSession(auth.sessionToken, {
+        title: 'Blackboard Live Agent Inbox',
+        workspace: 'blackboard',
+      });
+      const messages = await client
+        .listMessages(auth.sessionToken, session.sessionId)
+        .catch(() => []);
+      onUpdateBridgeState((prev) => ({
+        ...prev,
+        auth,
+        session,
+        messages,
+      }));
+      setOperatorPasscode('');
+      setHealth((prev) => ({ ...(prev ?? { reachable: true, mode: 'builtin' }), reachable: true, operatorClaimed: true }));
+      setNotice(
+        `${isClaim ? 'Claimed operator token and opened' : 'Signed in and opened'} live auto-ticking session ${session.sessionId}.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Operator authentication failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePushLiveAgentTurn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bridgeState.auth) return;
+    if (ingestContent.trim().length < 2) {
+      setError('Enter turn content to push into /v1/ingest/turn.');
+      return;
+    }
+    setBusyAction('ingest');
+    setError(null);
+    try {
+      const client = createAgentBridgeClient(bridgeState.bridgeUrl);
+      await client.ingestAgentTurn(bridgeState.auth.sessionToken, {
+        sessionId: bridgeState.session?.sessionId,
+        source: ingestSource.trim() || 'cursor-agent',
+        agentName: ingestSource === 'cursor-agent' ? 'Cursor Composer' : displayAgent,
+        role: 'assistant',
+        content: ingestContent.trim(),
+        ticketKey: ingestTicketKey.trim() || undefined,
+        mission: {
+          id: `live-${ingestSource.trim() || 'cursor'}-${(ingestTicketKey.trim() || 'run').toLowerCase()}`,
+          name: ingestSource === 'cursor-agent' ? 'Cursor Composer' : displayAgent,
+          task: ingestContent.trim().slice(0, 120),
+          status: 'running',
+          progress: 82,
+          etaSeconds: 18,
+          gpuPercent: 28,
+          vramGb: 4.4,
+          hostNode: 'cursor-adapter',
+        },
+      });
+      setRoundTripVerified(true);
+      setNotice(
+        `Ingested live ${ingestSource} turn into session, ticket ${ingestTicketKey || 'feed'}, and Mission Control.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Turn ingestion failed.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const adapterSnippet = `node scripts/agent-turn-adapter.mjs --url ${bridgeState.bridgeUrl} --token "$AGENT_INGEST_TOKEN" --source cursor-agent --ticket ${ingestTicketKey || 'ROBO-101'} --message "Tests passing; PR ready for review."`;
+
+  const handleCopyAdapterCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(adapterSnippet);
+      setCopiedCmd(true);
+      window.setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      // Ignore clipboard failure in restricted iframe
     }
   };
 
@@ -400,6 +528,9 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
 
   const handleSignOut = () => {
     window.google?.accounts?.id?.disableAutoSelect?.();
+    void signOutFirebase().catch(() => {
+      // Ignore sign-out errors if user was signed in via operator token only
+    });
     onUpdateBridgeState((prev) => ({
       ...prev,
       auth: null,
@@ -407,7 +538,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
       messages: [],
     }));
     setRoundTripVerified(false);
-    setNotice('Cleared in-memory bridge session token.');
+    setNotice('Signed out and cleared in-memory bridge session token.');
     setError(null);
   };
 
@@ -457,31 +588,31 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
   return (
     <section
       aria-label="Office Live Agent Bridge"
-      className="bg-[#141B29] border border-slate-800/90 rounded-xl p-6 space-y-5"
+      className="hud-panel p-6 space-y-5"
     >
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Link2 className="w-3.5 h-3.5 text-blue-400" />
+          <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
+            <Link2 className="w-3.5 h-3.5 text-cyan-300" />
             <span>Office Live Agent Bridge</span>
             <span aria-hidden="true">·</span>
             <span
               className={
                 bridgeState.session
-                  ? 'text-emerald-400 font-medium'
+                  ? 'text-emerald-300 font-medium'
                   : health?.reachable
-                    ? 'text-blue-300 font-medium'
-                    : 'text-slate-400 font-medium'
+                    ? 'text-cyan-200 font-medium'
+                    : 'text-cyan-300/60 font-medium'
               }
             >
               {bridgeStatusText}
             </span>
           </div>
-          <h2 className="mt-1.5 text-lg font-semibold text-slate-100">
+          <h2 className="hud-heading mt-1.5 text-lg font-bold text-cyan-50">
             studio_website_agent_bridge Connection
           </h2>
-          <p className="mt-1 text-sm text-slate-400 max-w-2xl leading-relaxed">
-            Name your personal agent and connect Blackboard to your local Rust bridge using Google Identity Services (GIS). The frontend only needs <span className="font-mono text-slate-200">VITE_BRIDGE_URL</span>—no client secrets or pair tokens are ever stored in the browser, and the Bearer <span className="font-mono text-slate-200">session_token</span> stays strictly in memory.
+          <p className="mt-1 text-sm text-cyan-200/70 max-w-2xl leading-relaxed">
+            Name your personal agent and connect Blackboard to your local Rust bridge using Google Identity Services (GIS). The frontend only needs <span className="font-mono text-cyan-100">VITE_BRIDGE_URL</span>—no client secrets or pair tokens are ever stored in the browser, and the Bearer <span className="font-mono text-cyan-100">session_token</span> stays strictly in memory.
           </p>
         </div>
 
@@ -531,30 +662,57 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
             e.preventDefault();
             void handleCheckBridge(urlInput, false);
           }}
-          className="lg:col-span-7 flex flex-col sm:flex-row items-stretch sm:items-end gap-2"
+          className="lg:col-span-7 space-y-2"
         >
-          <div className="flex-1">
-            <label htmlFor="bridge-url-input" className="block text-xs text-slate-400 mb-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label htmlFor="bridge-url-input" className="block text-xs text-slate-400">
               Bridge URL (<span className="font-mono">VITE_BRIDGE_URL</span>)
             </label>
+            <div className="flex items-center gap-1.5 text-[11px] font-mono">
+              <button
+                type="button"
+                onClick={() => void handleCheckBridge(currentOrigin, false)}
+                className={`px-2 py-0.5 border transition-colors ${
+                  urlInput === currentOrigin
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-50'
+                    : 'bg-[#04090D] border-cyan-500/25 text-cyan-300/75 hover:text-cyan-100'
+                }`}
+              >
+                Built-in Same-Origin (/v1)
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCheckBridge(DEFAULT_BRIDGE_URL, false)}
+                className={`px-2 py-0.5 border transition-colors ${
+                  urlInput === DEFAULT_BRIDGE_URL
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-50'
+                    : 'bg-[#04090D] border-cyan-500/25 text-cyan-300/75 hover:text-cyan-100'
+                }`}
+              >
+                External Rust (:8787)
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <input
               id="bridge-url-input"
               type="url"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="http://127.0.0.1:8787"
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+              placeholder={currentOrigin}
+              className="flex-1 px-3.5 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
             />
-          </div>
 
-          <button
-            type="submit"
-            disabled={checking}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-            {checking ? 'Checking Bridge...' : 'Check Bridge'}
-          </button>
+            <button
+              type="submit"
+              disabled={checking}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
+              {checking ? 'Checking Bridge...' : 'Check Bridge'}
+            </button>
+          </div>
         </form>
       </div>
 
@@ -596,12 +754,35 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
 
           {!bridgeState.auth ? (
             <div className="space-y-3">
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Sign in with Google Identity Services to exchange your <span className="font-mono text-slate-200">id_token</span> at <span className="font-mono text-slate-200">POST /v1/auth/google</span> and start a Bearer-authenticated Office Live session.
-              </p>
+              {/* Primary One-Click Firebase Google Sign-In */}
+              <div className="hud-panel-sm p-3.5 text-xs space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-cyan-100 font-medium">
+                    Standard Google Sign-In
+                  </span>
+                  <span className="font-mono text-[10px] text-emerald-300">
+                    FIREBASE · {FIREBASE_PROJECT_ID}
+                  </span>
+                </div>
+                <p className="text-cyan-200/75 leading-relaxed">
+                  One-click Google authentication verified server-side at <span className="font-mono text-cyan-100">POST /v1/auth/firebase</span> to open a live auto-ticking Bearer session immediately.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleFirebaseGoogleSignIn()}
+                  disabled={busyAction === 'firebase-auth'}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-50 transition-colors"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {busyAction === 'firebase-auth' ? 'Signing in with Google…' : 'Continue with Google'}
+                </button>
+              </div>
 
               {effectiveClientId ? (
-                <div className="space-y-2.5">
+                <div className="space-y-2.5 rounded-lg bg-[#0B0F17] border border-slate-800 p-3">
+                  <div className="text-[11px] font-mono text-slate-400">
+                    Direct GIS Button (External Rust Bridge / <span className="text-slate-300">/v1/auth/google</span>)
+                  </div>
                   <div ref={gisContainerRef} className="min-h-[40px]" />
                   {!gisReady && (
                     <p className="text-[11px] text-slate-400">
@@ -637,9 +818,56 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 rounded-md text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
+                      className="px-3 py-1.5 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 whitespace-nowrap shrink-0"
                     >
                       Enable GIS Sign-In
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Built-in Same-Origin Bridge First-Run Operator Claim / Adapter Token Sign-In */}
+              {health?.mode === 'builtin' && (
+                <form
+                  onSubmit={handleOperatorAuth}
+                  className="hud-panel-sm p-3.5 text-xs space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-cyan-100 font-medium">
+                      <KeyRound className="w-3.5 h-3.5 text-cyan-300" />
+                      {!health.operatorClaimed && !health.envIngestTokenConfigured
+                        ? 'First-Run Operator / Adapter Token Setup'
+                        : 'Sign in with Operator / Ingest Token'}
+                    </span>
+                    <span className="font-mono text-[10px] text-emerald-300">BUILT-IN /v1</span>
+                  </div>
+                  <p className="text-cyan-200/70 leading-relaxed">
+                    {!health.operatorClaimed && !health.envIngestTokenConfigured
+                      ? 'Set a one-time operator passcode (hashed with scrypt on the server) to open a live auto-ticking session and push Cursor/cloud turns before Google OAuth is configured.'
+                      : 'Enter your claimed operator passcode or server AGENT_INGEST_TOKEN to open a Bearer-authenticated live session.'}
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <label htmlFor="operator-passcode-input" className="sr-only">
+                      Operator passcode or AGENT_INGEST_TOKEN
+                    </label>
+                    <input
+                      id="operator-passcode-input"
+                      type="password"
+                      value={operatorPasscode}
+                      onChange={(e) => setOperatorPasscode(e.target.value)}
+                      placeholder="Min 8 chars (e.g., studio-ops-token-2026)"
+                      className="flex-1 px-3 py-1.5 bg-[#04090D] border border-cyan-500/30 font-mono text-xs text-cyan-50 placeholder:text-cyan-700 focus:outline-none focus:border-cyan-300"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busyAction === 'operator_auth'}
+                      className="px-3.5 py-1.5 text-xs font-semibold bg-emerald-400 text-[#050A0E] hover:bg-emerald-300 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      {busyAction === 'operator_auth'
+                        ? 'Authenticating…'
+                        : !health.operatorClaimed && !health.envIngestTokenConfigured
+                          ? 'Claim & Open Session'
+                          : 'Sign In & Open Session'}
                     </button>
                   </div>
                 </form>
@@ -664,6 +892,15 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                     {bridgeState.session?.sessionId || 'None'}
                   </span>
                 </div>
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>Auto-Tick Feed Stream</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono text-emerald-300">
+                    <Radio className="w-3 h-3" />
+                    {autoTickEnabled
+                      ? `${bridgeStreamMode.toUpperCase()} · ${Math.round(pollIntervalMs / 1000)}s (${bridgeTickCount} ticks)`
+                      : 'PAUSED'}
+                  </span>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -678,17 +915,28 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                 </button>
                 {bridgeState.session && (
                   <>
-                    {inboxLive && (
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-emerald-500/10 border border-emerald-500/30 text-emerald-300"
-                        title={`Polling listMessages every ${BRIDGE_INBOX_POLL_MS}ms`}
+                    {onToggleAutoTick && (
+                      <button
+                        type="button"
+                        onClick={onToggleAutoTick}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20"
                       >
-                        <span className="relative flex h-1.5 w-1.5">
-                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
-                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-400" />
-                        </span>
-                        Live inbox
-                      </span>
+                        {autoTickEnabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                        {autoTickEnabled ? 'Pause Auto-Tick' : 'Resume Auto-Tick'}
+                      </button>
+                    )}
+                    {onChangePollInterval && (
+                      <select
+                        aria-label="Bridge inbox auto-tick interval"
+                        value={pollIntervalMs}
+                        onChange={(e) => onChangePollInterval(Number(e.target.value))}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 font-mono text-xs text-slate-200"
+                      >
+                        <option value={2000}>2s poll</option>
+                        <option value={3000}>3s poll</option>
+                        <option value={5000}>5s poll</option>
+                        <option value={10000}>10s poll</option>
+                      </select>
                     )}
                     <button
                       type="button"
@@ -697,7 +945,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      Refresh Inbox
+                      Sync Now
                     </button>
                     <button
                       type="button"
@@ -718,15 +966,23 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
 
               {bridgeState.session && (
                 <div className="space-y-2.5 pt-2">
-                  <div className="max-h-44 overflow-y-auto space-y-2 rounded-lg bg-[#0B0F17] border border-slate-800 p-3">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-cyan-300/70">
+                    <span>Live Session Inbox ({bridgeState.messages.length} turns)</span>
+                    {lastBridgeTickAt && (
+                      <span>
+                        Last tick: {new Date(lastBridgeTickAt).toLocaleTimeString()}
+                      </span>
+                    )}
+                  </div>
+                  <div className="max-h-48 overflow-y-auto space-y-2 rounded-lg bg-[#0B0F17] border border-slate-800 p-3">
                     {bridgeState.messages.length === 0 ? (
                       <p className="text-xs text-slate-500">
-                        Session open. Inbox auto-polls every {BRIDGE_INBOX_POLL_MS / 1000}s. Send a message below, click Send Test Ping, or dispatch from {formatAskAgentLabel(displayAgent)} to talk to Office Live (:8899).
+                        Auto-tick active. Send a message below or push a real Cursor/cloud agent turn on the right—turns stream in automatically.
                       </p>
                     ) : (
                       bridgeState.messages.map((msg) => (
                         <div key={msg.id} className="text-xs space-y-0.5">
-                          <div className="font-mono text-[10px] text-slate-500">
+                          <div className="font-mono text-[10px] text-cyan-400/75">
                             {msg.role} · {new Date(msg.createdAt).toLocaleTimeString()}
                           </div>
                           <p className="text-slate-200 leading-relaxed whitespace-pre-wrap">
@@ -739,20 +995,20 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
 
                   <form onSubmit={handleSendMessage} className="flex items-center gap-2">
                     <label htmlFor="bridge-message-input" className="sr-only">
-                      Message Office Live bridge session
+                      Message bridge session
                     </label>
                     <input
                       id="bridge-message-input"
                       type="text"
                       value={messageInput}
                       onChange={(e) => setMessageInput(e.target.value)}
-                      placeholder={`Send message to ${displayAgent} via Office Live…`}
+                      placeholder={`Send message to ${displayAgent} session…`}
                       className="flex-1 px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
                     />
                     <button
                       type="submit"
                       disabled={busyAction === 'send'}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       <Send className="w-3.5 h-3.5" />
                       Send
@@ -802,12 +1058,84 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
             </div>
           </div>
 
+          {/* Cursor / Cloud Agent Turn Ingestion & CLI Adapter */}
+          <div className="hud-panel-sm p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-cyan-100">
+                <Activity className="w-3.5 h-3.5 text-cyan-300" />
+                Cursor &amp; Cloud Agent Turn Adapter (<span className="font-mono text-cyan-300">/v1/ingest/turn</span>)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyAdapterCmd}
+                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono border border-cyan-500/30 text-cyan-200 hover:bg-cyan-500/15"
+              >
+                {copiedCmd ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+                {copiedCmd ? 'Copied CLI' : 'Copy CLI'}
+              </button>
+            </div>
+
+            <pre className="p-2.5 bg-[#04090D] border border-cyan-500/20 font-mono text-[11px] text-cyan-200/85 overflow-x-auto">
+              {adapterSnippet}
+            </pre>
+
+            {bridgeState.auth && health?.mode === 'builtin' && (
+              <form onSubmit={handlePushLiveAgentTurn} className="space-y-2 pt-1">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="ingest-source-input" className="block text-[11px] font-mono text-cyan-300/75 mb-1">
+                      Agent Source
+                    </label>
+                    <input
+                      id="ingest-source-input"
+                      type="text"
+                      value={ingestSource}
+                      onChange={(e) => setIngestSource(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-[#04090D] border border-cyan-500/25 font-mono text-xs text-cyan-50"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="ingest-ticket-input" className="block text-[11px] font-mono text-cyan-300/75 mb-1">
+                      Linked Ticket Key
+                    </label>
+                    <input
+                      id="ingest-ticket-input"
+                      type="text"
+                      value={ingestTicketKey}
+                      onChange={(e) => setIngestTicketKey(e.target.value.toUpperCase())}
+                      className="w-full px-2.5 py-1.5 bg-[#04090D] border border-cyan-500/25 font-mono text-xs text-cyan-50"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <label htmlFor="ingest-content-input" className="sr-only">
+                    Agent turn summary
+                  </label>
+                  <input
+                    id="ingest-content-input"
+                    type="text"
+                    value={ingestContent}
+                    onChange={(e) => setIngestContent(e.target.value)}
+                    className="flex-1 px-2.5 py-1.5 bg-[#04090D] border border-cyan-500/25 text-xs text-cyan-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyAction === 'ingest'}
+                    className="px-3 py-1.5 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {busyAction === 'ingest' ? 'Pushing…' : 'Push Live Turn'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
           <div className="text-[11px] text-slate-400 leading-relaxed space-y-1">
             <div>
               Allowed OAuth origins: <span className="font-mono text-slate-200">http://localhost:5173</span> &amp; <span className="font-mono text-slate-200 break-all">{currentOrigin}</span>
             </div>
             <div>
-              OAuth callback: <span className="font-mono text-slate-200">http://127.0.0.1:8787/v1/auth/google/callback</span> · Office Live: <span className="font-mono text-slate-200">:8899</span>
+              OAuth callback: <span className="font-mono text-slate-200">http://127.0.0.1:8787/v1/auth/google/callback</span> · Persistence: <span className="font-mono text-cyan-300">./data/blackboard-state.json</span>
             </div>
           </div>
         </div>

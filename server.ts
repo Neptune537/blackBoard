@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,30 @@ import {
   upsertAvatarClamped,
   upsertDocumentLww,
 } from './src/utils/workspaceLogic';
+import {
+  appendTicketComment,
+  nextTicketKeyForProject,
+  normalizeProjectKey,
+  upsertTicket,
+} from './src/utils/ticketLogic';
+import {
+  extractBearerToken,
+  hashOperatorSecret,
+  normalizeInboundAgentTurn,
+  signBridgeSessionToken,
+  StreamTicketStore,
+  verifyBridgeSessionToken,
+  verifyEnvToken,
+  verifyOperatorSecret,
+  type OperatorCredentialHash,
+  type SignedSessionClaims,
+  type StoredBridgeMessage,
+  type StoredBridgeSession,
+} from './src/utils/bridgeServerCore';
+import {
+  loadPersistedSnapshot,
+  savePersistedSnapshot,
+} from './src/utils/workspacePersistence';
 import type {
   AuditLogEntry,
   AvatarUser,
@@ -27,9 +52,16 @@ import type {
   GenerativeCard,
   HostTelemetry,
   PermissionGate,
+  Project,
   SharedDocument,
   SketchStroke,
   SubAgentMission,
+  TicketComment,
+  TicketKind,
+  TicketPriority,
+  TicketStatus,
+  UnifiedFeedEvent,
+  WorkItem,
   WorkspaceState,
 } from './src/types/blackboard';
 
@@ -65,15 +97,275 @@ interface RegisteredDevice {
 const pairedDevices = new Map<string, RegisteredDevice>();
 const usedNonces = new Set<string>();
 
+// Built-in bridge auth signing secret (env override or ephemeral 32-byte key)
+const SESSION_SIGNING_KEY = process.env.SESSION_SIGNING_SECRET?.trim()
+  ? crypto.createHash('sha256').update(process.env.SESSION_SIGNING_SECRET.trim()).digest()
+  : crypto.randomBytes(32);
+
+// Confined disk persistence directory (DATA_DIR or ./data)
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(process.cwd(), 'data');
+
+const bridgeSessions = new Map<string, StoredBridgeSession>();
+const streamTickets = new StreamTicketStore();
+let operatorCredential: OperatorCredentialHash | null = null;
+let pushedTelemetry: {
+  hostName: string;
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  gpuPercent: number;
+  vramUsedGb: number;
+  vramTotalGb: number;
+  receivedAt: number;
+} | null = null;
+
 // Authoritative workspace state
 const initialTime = Date.now() - 1000 * 60 * 14;
 
 const workspace: WorkspaceState = {
   roomId: 'studio-alpha',
+  projects: [
+    {
+      id: 'proj-robo',
+      key: 'ROBO',
+      name: 'Actuator & Motor Control',
+      description: 'RA-4000-X rotary actuator firmware, STM32F407 PID loops, and CNC housing tolerances.',
+      repoRef: 'carousel/actuator-firmware',
+      defaultBranch: 'main',
+      leadName: 'Maya Chen',
+      createdAt: initialTime,
+    },
+    {
+      id: 'proj-mesh',
+      key: 'MESH',
+      name: 'WireGuard Companion & Enclave',
+      description: 'Peer-to-peer mesh sync, offline IndexedDB command replay, and Web Crypto P-256 signing.',
+      repoRef: 'carousel/blackboard-mesh',
+      defaultBranch: 'main',
+      leadName: 'Liam Patel',
+      createdAt: initialTime + 1000,
+    },
+    {
+      id: 'proj-offc',
+      key: 'OFFC',
+      name: 'Office Live Agent Bridge',
+      description: 'Rust studio_website_agent_bridge (:8787) + Office Live (:8899) GIS auth and session inbox.',
+      repoRef: 'carousel/studio-agent-bridge',
+      defaultBranch: 'main',
+      leadName: 'You (Operator)',
+      createdAt: initialTime + 2000,
+    },
+  ],
+  tickets: [
+    {
+      id: 'tkt-robo-101',
+      number: 101,
+      key: 'ROBO-101',
+      projectId: 'proj-robo',
+      title: 'Clamp STM32 PID output duty cycle to ±85% before release/v3.2 push',
+      description:
+        'Thermal bench test showed overshoot on servo headers 1–6 during full-load torque reversal. Clamp PWM output duty cycle and route the signed git push through a biometric permission gate.',
+      kind: 'bug',
+      status: 'in_review',
+      priority: 'p0',
+      assignee: 'Maya Chen',
+      labels: ['firmware', 'thermal', 'stm32'],
+      branchOrPr: 'PR #418 · release/v3.2-actuator-pid',
+      linkedGateId: 'gate-prod-push',
+      comments: [
+        {
+          id: 'c-robo-101-1',
+          author: 'Maya Chen',
+          role: 'human',
+          body: 'Circled the RA-4000-X coupling on the Blackboard and attached the CAN-Bus torque spec.',
+          createdAt: initialTime + 18000,
+        },
+        {
+          id: 'c-robo-101-2',
+          author: 'Firmware-CI Agent',
+          role: 'agent',
+          body: 'Unit bench tests pass with ±85% clamp. Queued signed push gate (gate-prod-push) awaiting biometric confirmation.',
+          createdAt: initialTime + 64000,
+        },
+      ],
+      createdAt: initialTime + 5000,
+      updatedAt: initialTime + 64000,
+    },
+    {
+      id: 'tkt-robo-102',
+      number: 102,
+      key: 'ROBO-102',
+      projectId: 'proj-robo',
+      title: 'Run thermal FEA stress mesh on RA-4000-X CNC aluminum housing',
+      description:
+        'Verify 2.4mm flange clearance and thermal dissipation on 6061-T6 housing revision 3 prior to milling.',
+      kind: 'agent_run',
+      status: 'in_progress',
+      priority: 'p1',
+      assignee: 'FEA-Solver Agent',
+      labels: ['cad', 'fea', 'hardware'],
+      branchOrPr: 'ra4000x_rev3.step',
+      linkedGateId: 'gate-cloud-gpu',
+      comments: [
+        {
+          id: 'c-robo-102-1',
+          author: 'CAD-Synthesizer',
+          role: 'agent',
+          body: 'Generated parametric STEP housing preview; waiting on 4x H100 batch budget approval ($14.50 cap).',
+          createdAt: initialTime + 50000,
+        },
+      ],
+      createdAt: initialTime + 12000,
+      updatedAt: initialTime + 50000,
+    },
+    {
+      id: 'tkt-robo-103',
+      number: 103,
+      key: 'ROBO-103',
+      projectId: 'proj-robo',
+      title: 'Flash bootloader signing cert onto ROBO-CTRL v3.1 board',
+      description:
+        'Requires hardware signing vault unseal via biometric step-up signature before flashing connected controller.',
+      kind: 'task',
+      status: 'blocked',
+      priority: 'p0',
+      assignee: 'You (Operator)',
+      labels: ['security', 'bootloader'],
+      linkedGateId: 'gate-vault-unlock',
+      comments: [],
+      createdAt: initialTime + 25000,
+      updatedAt: initialTime + 25000,
+    },
+    {
+      id: 'tkt-mesh-101',
+      number: 101,
+      key: 'MESH-101',
+      projectId: 'proj-mesh',
+      title: 'Benchmark offline IndexedDB voice queue replay latency on reconnect',
+      description:
+        'Verify FIFO ordering and idempotent deduplication when reconnecting after elevator-mode signal drops.',
+      kind: 'feature',
+      status: 'in_progress',
+      priority: 'p1',
+      assignee: 'Liam Patel',
+      labels: ['mesh', 'local-first', 'indexeddb'],
+      branchOrPr: 'PR #209 · feat/elevator-queue-metrics',
+      comments: [
+        {
+          id: 'c-mesh-101-1',
+          author: 'Liam Patel',
+          role: 'human',
+          body: 'Added WireGuard 100.64.12.8 architecture doc to Blackboard shared docs.',
+          createdAt: initialTime + 46000,
+        },
+      ],
+      createdAt: initialTime + 15000,
+      updatedAt: initialTime + 46000,
+    },
+    {
+      id: 'tkt-mesh-102',
+      number: 102,
+      key: 'MESH-102',
+      projectId: 'proj-mesh',
+      title: 'Verify SHA-256 hash-chained audit ledger across keypair rotation',
+      description:
+        'Ensure rotating browser ECDSA P-256 keys preserves unbroken hash linkage and re-pairs cleanly.',
+      kind: 'task',
+      status: 'done',
+      priority: 'p2',
+      assignee: 'Liam Patel',
+      labels: ['enclave', 'audit'],
+      branchOrPr: 'merged · main@8c2a1f',
+      comments: [],
+      createdAt: initialTime + 8000,
+      updatedAt: initialTime + 35000,
+    },
+    {
+      id: 'tkt-offc-101',
+      number: 101,
+      key: 'OFFC-101',
+      projectId: 'proj-offc',
+      title: 'Wire Google GIS id_token exchange into Office Live (:8899) sessions',
+      description:
+        'Validate POST /v1/auth/google -> in-memory Bearer session_token -> POST /v1/sessions -> message round-trip via studio_website_agent_bridge (:8787).',
+      kind: 'feature',
+      status: 'in_review',
+      priority: 'p0',
+      assignee: 'You (Operator)',
+      labels: ['bridge', 'oauth', 'office-live'],
+      branchOrPr: 'branch: feat/gis-bridge-sessions',
+      comments: [
+        {
+          id: 'c-offc-101-1',
+          author: 'You (Operator)',
+          role: 'human',
+          body: 'Local bridge is up on :8787 with kuroshio-pair-v1 token; verify CORS origin and GIS button flow.',
+          createdAt: initialTime + 80000,
+        },
+      ],
+      createdAt: initialTime + 20000,
+      updatedAt: initialTime + 80000,
+    },
+    {
+      id: 'tkt-offc-102',
+      number: 102,
+      key: 'OFFC-102',
+      projectId: 'proj-offc',
+      title: 'Expose unified project-scoped event feed (/v1/feed) from Office Live bridge',
+      description:
+        'Stream work item updates, agent session cards, approval gates, and host telemetry over one normalized WebSocket/SSE feed.',
+      kind: 'feature',
+      status: 'triage',
+      priority: 'p1',
+      assignee: 'Unassigned',
+      labels: ['feed', 'websocket', 'multi-project'],
+      comments: [],
+      createdAt: initialTime + 40000,
+      updatedAt: initialTime + 40000,
+    },
+  ],
+  feedEvents: [
+    {
+      id: 'feed-seed-1',
+      stream: 'tickets',
+      eventType: 'ticket.updated',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-101',
+      actor: 'Firmware-CI Agent',
+      summary: 'Moved ROBO-101 to In Review and linked permission gate gate-prod-push.',
+      timestamp: initialTime + 64000,
+      source: 'demo',
+    },
+    {
+      id: 'feed-seed-2',
+      stream: 'gates',
+      eventType: 'gate.requested',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-103',
+      actor: 'Enclave-Bridge',
+      summary: 'Requested biometric approval to unlock hardware signing vault.',
+      timestamp: initialTime + 70000,
+      source: 'demo',
+    },
+    {
+      id: 'feed-seed-3',
+      stream: 'agent_inbox',
+      eventType: 'bridge.ready',
+      projectId: 'proj-offc',
+      ticketKey: 'OFFC-101',
+      actor: 'You (Operator)',
+      summary: 'Built-in /v1 bridge ready; connect GIS or Cursor turn adapter for live ticks.',
+      timestamp: initialTime + 80000,
+      source: 'demo',
+    },
+  ],
   backdropUrl: '/src/assets/images/sample_pcb_bench_1796512656846.jpg',
   strokes: [
     {
       id: 'seed-stroke-1',
+      projectId: 'proj-robo',
       authorId: 'avatar-maya',
       authorName: 'Maya Chen',
       tool: 'circle',
@@ -87,6 +379,7 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'seed-stroke-2',
+      projectId: 'proj-robo',
       authorId: 'avatar-liam',
       authorName: 'Liam Patel',
       tool: 'arrow',
@@ -102,6 +395,8 @@ const workspace: WorkspaceState = {
   documents: [
     {
       id: 'doc-actuator-spec',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-101',
       title: 'RA-4000-X Rotary Actuator Spec',
       kind: 'spec',
       content:
@@ -112,6 +407,8 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'doc-mesh-notes',
+      projectId: 'proj-mesh',
+      ticketKey: 'MESH-101',
       title: 'WireGuard Mesh Sync Architecture',
       kind: 'note',
       content:
@@ -122,6 +419,8 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'doc-firmware-patch',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-101',
       title: 'PID Loop Damping Patch',
       kind: 'code',
       content:
@@ -170,6 +469,8 @@ const workspace: WorkspaceState = {
   gates: [
     {
       id: 'gate-prod-push',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-101',
       title: 'Push STM32 firmware to release/v3.2',
       summary:
         'Sub-agent verified unit benches and wants to push signed PID damping commit to production hardware branch.',
@@ -184,6 +485,8 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'gate-cloud-gpu',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-102',
       title: 'Provision 4x H100 finite-element batch',
       summary:
         'Run thermal & stress simulation on circled RA-4000-X aluminum housing mesh before milling.',
@@ -199,6 +502,8 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'gate-vault-unlock',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-103',
       title: 'Unlock Hardware Signing Vault',
       summary:
         'Decrypt bootloader signing certificate for flashing the connected ROBO-CTRL v3.1 controller board.',
@@ -215,6 +520,8 @@ const workspace: WorkspaceState = {
   missions: [
     {
       id: 'mission-cad',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-102',
       name: 'CAD-Synthesizer',
       task: 'Generating STEP flange tolerances for RA-4000-X',
       status: 'running',
@@ -223,9 +530,12 @@ const workspace: WorkspaceState = {
       gpuPercent: 62,
       vramGb: 11.4,
       hostNode: 'atlas-gpu-0',
+      source: 'demo',
     },
     {
       id: 'mission-ci',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-101',
       name: 'Firmware-CI Agent',
       task: 'Waiting on signed approval for release/v3.2 push',
       status: 'awaiting_gate',
@@ -234,22 +544,28 @@ const workspace: WorkspaceState = {
       gpuPercent: 8,
       vramGb: 1.2,
       hostNode: 'atlas-cpu-2',
+      source: 'demo',
     },
     {
       id: 'mission-memory',
+      projectId: 'proj-offc',
+      ticketKey: 'OFFC-102',
       name: 'Memory-Graph Indexer',
-      task: 'Clustering blackboard sketches & specs into vector graph',
+      task: 'Clustering multi-project tickets & blackboard specs into feed graph',
       status: 'running',
       progress: 48,
       etaSeconds: 68,
       gpuPercent: 24,
       vramGb: 4.8,
       hostNode: 'atlas-gpu-1',
+      source: 'demo',
     },
   ],
   cards: [
     {
       id: 'card-seed-summary',
+      projectId: 'proj-robo',
+      ticketKey: 'ROBO-101',
       type: 'summary',
       title: 'Session Digest: Actuator & Mesh Sync',
       overview:
@@ -332,9 +648,77 @@ async function initGenesisAudit(): Promise<void> {
   workspace.auditLog.push(genesis);
 }
 
-// Connected WebSocket clients
+// Connected WebSocket & SSE clients
 const clients = new Set<WebSocket>();
 const clientAvatarMap = new Map<WebSocket, string>();
+const feedSseClients = new Set<{ res: express.Response; projectId: string }>();
+const sessionSseClients = new Map<string, Set<express.Response>>();
+
+let persistTimer: NodeJS.Timeout | null = null;
+function schedulePersist(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      savePersistedSnapshot(DATA_DIR, {
+        workspace,
+        bridgeSessions: Array.from(bridgeSessions.values()),
+        operatorCredential,
+      });
+    } catch (err) {
+      console.error('Failed to persist Blackboard snapshot:', err);
+    }
+  }, 250);
+}
+
+function hydrateFromDisk(): void {
+  const loaded = loadPersistedSnapshot(DATA_DIR);
+  if (!loaded) return;
+  const w = loaded.workspace;
+  if (Array.isArray(w.projects) && w.projects.length > 0) workspace.projects = w.projects;
+  if (Array.isArray(w.tickets)) workspace.tickets = w.tickets;
+  if (Array.isArray(w.feedEvents)) workspace.feedEvents = w.feedEvents;
+  if (Array.isArray(w.strokes)) workspace.strokes = w.strokes;
+  if (Array.isArray(w.documents)) workspace.documents = w.documents;
+  if (Array.isArray(w.gates)) workspace.gates = w.gates;
+  if (Array.isArray(w.missions)) workspace.missions = w.missions;
+  if (Array.isArray(w.cards)) workspace.cards = w.cards;
+  if (Array.isArray(w.auditLog) && w.auditLog.length > 0) workspace.auditLog = w.auditLog;
+  if (typeof w.backdropUrl === 'string' || w.backdropUrl === null) {
+    workspace.backdropUrl = w.backdropUrl;
+  }
+  bridgeSessions.clear();
+  for (const sess of loaded.bridgeSessions) {
+    if (sess && typeof sess.session_id === 'string') {
+      bridgeSessions.set(sess.session_id, sess);
+    }
+  }
+  operatorCredential = loaded.operatorCredential;
+}
+
+function writeSseFrame(res: express.Response, eventName: string, data: unknown): void {
+  try {
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch {
+    // Ignore closed client stream
+  }
+}
+
+function broadcastFeedSse(eventName: string, payload: unknown, projectId?: string): void {
+  for (const sub of feedSseClients) {
+    if (!projectId || sub.projectId === 'all' || sub.projectId === projectId) {
+      writeSseFrame(sub.res, eventName, payload);
+    }
+  }
+}
+
+function broadcastSessionSse(sessionId: string, eventName: string, payload: unknown): void {
+  const subs = sessionSseClients.get(sessionId);
+  if (!subs) return;
+  for (const res of subs) {
+    writeSseFrame(res, eventName, payload);
+  }
+}
 
 function broadcast(event: string, payload: unknown, exclude?: WebSocket): void {
   const message = JSON.stringify({ event, payload });
@@ -346,6 +730,24 @@ function broadcast(event: string, payload: unknown, exclude?: WebSocket): void {
 }
 
 function getHostTelemetry(): HostTelemetry {
+  if (pushedTelemetry && Date.now() - pushedTelemetry.receivedAt < 5 * 60 * 1000) {
+    return {
+      hostName: pushedTelemetry.hostName,
+      meshProtocol: 'Live Agent Push',
+      meshIp: 'ingest/v1',
+      cpuPercent: pushedTelemetry.cpuPercent,
+      ramUsedGb: pushedTelemetry.ramUsedGb,
+      ramTotalGb: pushedTelemetry.ramTotalGb,
+      gpuPercent: pushedTelemetry.gpuPercent,
+      vramUsedGb: pushedTelemetry.vramUsedGb,
+      vramTotalGb: pushedTelemetry.vramTotalGb,
+      uptimeSeconds: Math.round(os.uptime()),
+      connectedPeers: Math.max(1, clients.size + feedSseClients.size),
+      timestamp: Date.now(),
+      telemetrySource: 'agent_push',
+    };
+  }
+
   const totalMem = os.totalmem();
   const freeMem = os.freemem();
   const usedMem = totalMem - freeMem;
@@ -361,18 +763,19 @@ function getHostTelemetry(): HostTelemetry {
     .reduce((sum, m) => sum + m.vramGb, 0);
 
   return {
-    hostName: 'workstation-atlas',
-    meshProtocol: 'WireGuard P2P',
+    hostName: os.hostname() || 'blackboard-host',
+    meshProtocol: 'Same-Origin WS/SSE',
     meshIp: '100.64.12.8',
     cpuPercent,
     ramUsedGb: Number((usedMem / 1024 ** 3).toFixed(1)),
     ramTotalGb: Number((totalMem / 1024 ** 3).toFixed(1)),
-    gpuPercent: Math.min(96, Math.max(12, activeGpu)),
+    gpuPercent: Math.min(96, Math.max(4, activeGpu)),
     vramUsedGb: Number(Math.min(24, activeVram).toFixed(1)),
     vramTotalGb: 24.0,
     uptimeSeconds: Math.round(os.uptime()),
-    connectedPeers: Math.max(1, clients.size) + 2,
+    connectedPeers: Math.max(1, clients.size + feedSseClients.size),
     timestamp: Date.now(),
+    telemetrySource: 'server_host',
   };
 }
 
@@ -384,11 +787,77 @@ function parseDataUrlImage(dataUrl: string): { mimeType: string; data: string } 
   return { mimeType: match[1], data: match[2] };
 }
 
+function authenticateBridgeRequest(req: express.Request): SignedSessionClaims | null {
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) return null;
+  const claims = verifyBridgeSessionToken(token, SESSION_SIGNING_KEY);
+  if (claims) return claims;
+  // Also allow headless CLI/Cursor adapters using AGENT_INGEST_TOKEN or claimed operator passcode
+  if (
+    verifyEnvToken(token, process.env.AGENT_INGEST_TOKEN) ||
+    verifyOperatorSecret(token, operatorCredential)
+  ) {
+    return {
+      sub: 'operator-adapter',
+      email: 'adapter@blackboard.local',
+      name: 'Agent Adapter',
+      authMethod: 'operator',
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    };
+  }
+  return null;
+}
+
 async function startServer() {
-  await initGenesisAudit();
+  hydrateFromDisk();
+  if (workspace.auditLog.length === 0) {
+    await initGenesisAudit();
+    schedulePersist();
+  }
 
   const app = express();
   app.use(express.json({ limit: '10mb' }));
+
+  // Optional explicit CORS support ONLY for explicitly allowed origins (never wildcard on auth routes)
+  const allowedCorsOrigins = new Set(
+    (process.env.BRIDGE_CORS_ORIGIN || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  app.use('/v1', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedCorsOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        return res.status(204).end();
+      }
+    }
+    return next();
+  });
+
+  function appendFeedEvent(
+    event: Omit<UnifiedFeedEvent, 'id' | 'timestamp'> & { id?: string },
+  ): UnifiedFeedEvent {
+    const entry: UnifiedFeedEvent = {
+      ...event,
+      source: event.source ?? 'live',
+      id: event.id || `feed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: Date.now(),
+    };
+    workspace.feedEvents = [entry, ...workspace.feedEvents.filter((e) => e.id !== entry.id)].slice(
+      0,
+      80,
+    );
+    broadcast('feed:appended', entry);
+    broadcastFeedSse('feed', entry, entry.projectId);
+    schedulePersist();
+    return entry;
+  }
 
   // 1. Workspace state
   app.get('/api/workspace/state', (_req, res) => {
@@ -396,6 +865,841 @@ async function startServer() {
       workspace,
       telemetry: getHostTelemetry(),
     });
+  });
+
+  // 1b. Unified multi-project feed (REST snapshot of normalized event streams)
+  app.get('/api/feed', (req, res) => {
+    const projectId = typeof req.query.project_id === 'string' ? req.query.project_id : 'all';
+    const events =
+      projectId && projectId !== 'all'
+        ? workspace.feedEvents.filter((e) => e.projectId === projectId)
+        : workspace.feedEvents;
+    res.json({
+      projectId,
+      streams: ['tickets', 'agent_inbox', 'gates', 'telemetry', 'canvas', 'presence'],
+      events,
+      telemetry: getHostTelemetry(),
+    });
+  });
+
+  // 1b-sse. Live Server-Sent Events stream for unified feed, missions, and telemetry
+  app.get('/api/feed/stream', (req, res) => {
+    const projectId = typeof req.query.project_id === 'string' ? req.query.project_id : 'all';
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sub = { res, projectId };
+    feedSseClients.add(sub);
+
+    const scopedEvents =
+      projectId !== 'all'
+        ? workspace.feedEvents.filter((e) => e.projectId === projectId)
+        : workspace.feedEvents;
+
+    writeSseFrame(res, 'snapshot', {
+      events: scopedEvents.slice(0, 40),
+      missions: workspace.missions,
+      telemetry: getHostTelemetry(),
+    });
+
+    const keepalive = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(keepalive);
+      }
+    }, 15_000);
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      feedSseClients.delete(sub);
+    });
+  });
+
+  // 1b-missions. Clear demo seed missions so Mission Control shows strictly real live agent SoT
+  app.post('/api/missions/clear-demo', (_req, res) => {
+    workspace.missions = workspace.missions.filter((m) => m.source === 'live');
+    workspace.feedEvents = workspace.feedEvents.filter((e) => e.source !== 'demo');
+    broadcast('missions:updated', workspace.missions);
+    broadcastFeedSse('missions', workspace.missions);
+    schedulePersist();
+    res.json({ missions: workspace.missions, feedEvents: workspace.feedEvents });
+  });
+
+  // =========================================================================
+  // Built-in Same-Origin studio_website_agent_bridge v1 Contract (/v1/*)
+  // Enables full auth, sessions, SSE streaming, and Cursor/cloud turn ingest
+  // both locally AND when BlackBoard is hosted remotely (zero localhost break).
+  // =========================================================================
+  let firebaseAppletConfig: {
+    projectId?: string;
+    apiKey?: string;
+    oAuthClientId?: string;
+  } | null = null;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      firebaseAppletConfig = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    }
+  } catch {
+    firebaseAppletConfig = null;
+  }
+
+  const buildBridgeConfigPayload = () => ({
+    status: 'ok',
+    mode: 'builtin',
+    google_client_id:
+      process.env.GOOGLE_CLIENT_ID?.trim() ||
+      process.env.VITE_GOOGLE_CLIENT_ID?.trim() ||
+      firebaseAppletConfig?.oAuthClientId?.trim() ||
+      '',
+    firebase_auth_supported: Boolean(firebaseAppletConfig?.projectId && firebaseAppletConfig?.apiKey),
+    firebase_project_id: firebaseAppletConfig?.projectId || '',
+    agent_name: process.env.AGENT_NAME?.trim() || '',
+    sse_supported: true,
+    operator_claimed: Boolean(operatorCredential || process.env.AGENT_INGEST_TOKEN?.trim()),
+    env_ingest_token_configured: Boolean(process.env.AGENT_INGEST_TOKEN?.trim()),
+    ingest_endpoint: '/v1/ingest/turn',
+    persistence: 'disk-json',
+  });
+
+  app.get('/health', (_req, res) => res.json(buildBridgeConfigPayload()));
+  app.get('/v1/config', (_req, res) => res.json(buildBridgeConfigPayload()));
+  app.get('/v1/auth/config', (_req, res) => res.json(buildBridgeConfigPayload()));
+  app.get('/v1/auth/google/config', (_req, res) => res.json(buildBridgeConfigPayload()));
+
+  app.get('/v1/auth/bootstrap-status', (_req, res) => {
+    res.json({
+      envTokenConfigured: Boolean(process.env.AGENT_INGEST_TOKEN?.trim()),
+      operatorClaimed: Boolean(operatorCredential),
+      googleClientConfigured: Boolean(
+        process.env.GOOGLE_CLIENT_ID?.trim() || process.env.VITE_GOOGLE_CLIENT_ID?.trim(),
+      ),
+    });
+  });
+
+  // First-run operator claim (scrypt hashed; locked once claimed or when AGENT_INGEST_TOKEN is set)
+  app.post('/v1/auth/claim-operator', (req, res) => {
+    if (process.env.AGENT_INGEST_TOKEN?.trim()) {
+      return res.status(409).json({
+        error: 'AGENT_INGEST_TOKEN is configured in server environment. Sign in using that token.',
+      });
+    }
+    if (operatorCredential) {
+      return res.status(409).json({
+        error: 'Operator passcode is already claimed. Sign in via POST /v1/auth/token.',
+      });
+    }
+    const { passcode, email, name } = req.body ?? {};
+    if (typeof passcode !== 'string' || passcode.trim().length < 8) {
+      return res
+        .status(400)
+        .json({ error: 'Choose an operator ingest token/passcode of at least 8 characters.' });
+    }
+    try {
+      operatorCredential = hashOperatorSecret(passcode);
+      schedulePersist();
+      const opEmail =
+        typeof email === 'string' && email.trim() ? email.trim().slice(0, 80) : 'operator@blackboard.local';
+      const opName =
+        typeof name === 'string' && name.trim() ? name.trim().slice(0, 48) : 'Operator (Built-in Bridge)';
+      const signed = signBridgeSessionToken(
+        { sub: 'operator-primary', email: opEmail, name: opName, authMethod: 'operator' },
+        SESSION_SIGNING_KEY,
+      );
+      return res.status(201).json({
+        session_token: signed.token,
+        expires_at: signed.expiresAt,
+        user: { sub: 'operator-primary', email: opEmail, name: opName },
+        auth_method: 'operator',
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : 'Claim failed.' });
+    }
+  });
+
+  // Exchange operator passcode / AGENT_INGEST_TOKEN for an in-memory Bearer session_token
+  app.post('/v1/auth/token', (req, res) => {
+    const candidate =
+      typeof req.body?.passcode === 'string'
+        ? req.body.passcode
+        : typeof req.body?.token === 'string'
+          ? req.body.token
+          : '';
+    const matchesEnv = verifyEnvToken(candidate, process.env.AGENT_INGEST_TOKEN);
+    const matchesClaim = !process.env.AGENT_INGEST_TOKEN?.trim() && verifyOperatorSecret(candidate, operatorCredential);
+    if (!matchesEnv && !matchesClaim) {
+      return res.status(401).json({ error: 'Invalid operator passcode or ingest token.' });
+    }
+    const signed = signBridgeSessionToken(
+      {
+        sub: 'operator-primary',
+        email: 'operator@blackboard.local',
+        name: 'Operator (Built-in Bridge)',
+        authMethod: 'operator',
+      },
+      SESSION_SIGNING_KEY,
+    );
+    return res.json({
+      session_token: signed.token,
+      expires_at: signed.expiresAt,
+      user: {
+        sub: 'operator-primary',
+        email: 'operator@blackboard.local',
+        name: 'Operator (Built-in Bridge)',
+      },
+      auth_method: 'operator',
+    });
+  });
+
+  // Real Google GIS id_token verification via Google's tokeninfo endpoint
+  app.post('/v1/auth/google', async (req, res) => {
+    try {
+      const idToken = typeof req.body?.id_token === 'string' ? req.body.id_token.trim() : '';
+      if (idToken.length < 20 || idToken.length > 8192) {
+        return res.status(400).json({ error: 'A valid Google GIS id_token is required.' });
+      }
+      const verifyUrl = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`;
+      const gRes = await fetch(verifyUrl, { headers: { Accept: 'application/json' } });
+      const info = (await gRes.json().catch(() => null)) as Record<string, string> | null;
+      if (!gRes.ok || !info || !info.sub || !info.email) {
+        return res.status(401).json({ error: 'Google ID token verification failed.' });
+      }
+      const expectedAud =
+        process.env.GOOGLE_CLIENT_ID?.trim() || process.env.VITE_GOOGLE_CLIENT_ID?.trim();
+      if (expectedAud && info.aud !== expectedAud) {
+        return res
+          .status(401)
+          .json({ error: 'Google ID token audience does not match configured GOOGLE_CLIENT_ID.' });
+      }
+      if (info.email_verified !== 'true') {
+        return res.status(403).json({ error: 'Google account email must be verified.' });
+      }
+
+      const signed = signBridgeSessionToken(
+        {
+          sub: info.sub,
+          email: info.email,
+          name: info.name || info.email,
+          authMethod: 'google',
+        },
+        SESSION_SIGNING_KEY,
+      );
+      return res.json({
+        session_token: signed.token,
+        expires_at: signed.expiresAt,
+        agent_name: process.env.AGENT_NAME?.trim() || undefined,
+        user: {
+          sub: info.sub,
+          email: info.email,
+          name: info.name || info.email,
+        },
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Google ID token.',
+      });
+    }
+  });
+
+  // Real Firebase Auth ID token verification (works on every Firebase tier without Admin IAM)
+  app.post('/v1/auth/firebase', async (req, res) => {
+    try {
+      if (!firebaseAppletConfig?.apiKey || !firebaseAppletConfig?.projectId) {
+        return res.status(503).json({ error: 'Firebase Auth is not configured on this server.' });
+      }
+      const idToken = typeof req.body?.id_token === 'string' ? req.body.id_token.trim() : '';
+      if (idToken.length < 20 || idToken.length > 8192) {
+        return res.status(400).json({ error: 'A valid Firebase ID token is required.' });
+      }
+      // Check JWT claims match this Firebase project before calling Identity Toolkit
+      const parts = idToken.split('.');
+      if (parts.length !== 3) {
+        return res.status(401).json({ error: 'Malformed Firebase ID token.' });
+      }
+      let jwtPayload: { aud?: string; iss?: string; sub?: string; exp?: number } | null = null;
+      try {
+        jwtPayload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      } catch {
+        return res.status(401).json({ error: 'Invalid Firebase ID token payload.' });
+      }
+      const expectedIss = `https://securetoken.google.com/${firebaseAppletConfig.projectId}`;
+      if (
+        !jwtPayload ||
+        jwtPayload.aud !== firebaseAppletConfig.projectId ||
+        jwtPayload.iss !== expectedIss ||
+        !jwtPayload.sub ||
+        (typeof jwtPayload.exp === 'number' && jwtPayload.exp * 1000 <= Date.now())
+      ) {
+        return res.status(401).json({ error: 'Firebase token audience, issuer, or expiry check failed.' });
+      }
+
+      const lookupUrl = `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseAppletConfig.apiKey)}`;
+      const gRes = await fetch(lookupUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      const lookupData = (await gRes.json().catch(() => null)) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          displayName?: string;
+          emailVerified?: boolean;
+          disabled?: boolean;
+        }>;
+      } | null;
+      const fbUser = lookupData?.users?.[0];
+      if (!gRes.ok || !fbUser || !fbUser.localId || !fbUser.email || fbUser.localId !== jwtPayload.sub) {
+        return res.status(401).json({ error: 'Firebase ID token verification failed.' });
+      }
+      if (fbUser.disabled) {
+        return res.status(403).json({ error: 'Firebase account is disabled.' });
+      }
+      if (!fbUser.emailVerified) {
+        return res.status(403).json({ error: 'Google account email must be verified.' });
+      }
+
+      const signed = signBridgeSessionToken(
+        {
+          sub: fbUser.localId,
+          email: fbUser.email,
+          name: fbUser.displayName || fbUser.email,
+          authMethod: 'google',
+        },
+        SESSION_SIGNING_KEY,
+      );
+      return res.json({
+        session_token: signed.token,
+        expires_at: signed.expiresAt,
+        agent_name: process.env.AGENT_NAME?.trim() || undefined,
+        auth_method: 'firebase-google',
+        user: {
+          sub: fbUser.localId,
+          email: fbUser.email,
+          name: fbUser.displayName || fbUser.email,
+        },
+      });
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Firebase ID token.',
+      });
+    }
+  });
+
+  // List bridge sessions
+  app.get('/v1/sessions', (req, res) => {
+    const claims = authenticateBridgeRequest(req);
+    if (!claims) return res.status(401).json({ error: 'Valid Authorization: Bearer token required.' });
+    const list = Array.from(bridgeSessions.values())
+      .filter((s) => claims.authMethod === 'operator' || s.ownerSub === claims.sub)
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .map((s) => ({
+        session_id: s.session_id,
+        title: s.title,
+        workspace: s.workspace,
+        agent_name: s.agent_name,
+        message_count: s.messages.length,
+        created_at: s.created_at,
+        updated_at: s.updated_at,
+      }));
+    return res.json({ sessions: list });
+  });
+
+  // Create bridge session
+  app.post('/v1/sessions', (req, res) => {
+    const claims = authenticateBridgeRequest(req);
+    if (!claims) return res.status(401).json({ error: 'Valid Authorization: Bearer token required.' });
+    const now = Date.now();
+    const title =
+      typeof req.body?.title === 'string' && req.body.title.trim()
+        ? req.body.title.trim().slice(0, 80)
+        : 'Blackboard Studio Session';
+    const wsName =
+      typeof req.body?.workspace === 'string' && req.body.workspace.trim()
+        ? req.body.workspace.trim().slice(0, 40)
+        : 'blackboard';
+    const session: StoredBridgeSession = {
+      session_id: `sess-${now.toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      workspace: wsName,
+      ownerSub: claims.sub,
+      ownerEmail: claims.email,
+      agent_name: process.env.AGENT_NAME?.trim() || undefined,
+      created_at: now,
+      updated_at: now,
+      messages: [],
+    };
+    bridgeSessions.set(session.session_id, session);
+    schedulePersist();
+    appendFeedEvent({
+      stream: 'agent_inbox',
+      eventType: 'session.created',
+      projectId: 'proj-offc',
+      actor: claims.name || claims.email,
+      summary: `Opened live bridge session ${session.session_id} (${session.title}).`,
+      source: 'live',
+      agentSource: 'builtin-bridge',
+    });
+    return res.status(201).json({
+      session_id: session.session_id,
+      title: session.title,
+      workspace: session.workspace,
+      agent_name: session.agent_name,
+      created_at: session.created_at,
+    });
+  });
+
+  // Fetch session messages (supports optional ?since=<ms> cursor)
+  app.get('/v1/sessions/:id/messages', (req, res) => {
+    const claims = authenticateBridgeRequest(req);
+    if (!claims) return res.status(401).json({ error: 'Valid Authorization: Bearer token required.' });
+    const session = bridgeSessions.get(req.params.id);
+    if (!session) return res.status(404).json({ error: 'Bridge session not found.' });
+    if (claims.authMethod !== 'operator' && session.ownerSub !== claims.sub) {
+      return res.status(403).json({ error: 'Not authorized to access this session.' });
+    }
+    const sinceMs = Number(req.query.since) || 0;
+    const messages = sinceMs > 0
+      ? session.messages.filter((m) => m.created_at > sinceMs)
+      : session.messages;
+    return res.json({ session_id: session.session_id, messages });
+  });
+
+  // Post a message to a bridge session (also ticks live via SSE + Unified Feed)
+  app.post('/v1/sessions/:id/messages', (req, res) => {
+    const claims = authenticateBridgeRequest(req);
+    if (!claims) return res.status(401).json({ error: 'Valid Authorization: Bearer token required.' });
+    const session = bridgeSessions.get(req.params.id);
+    if (!session) return res.status(404).json({ error: 'Bridge session not found.' });
+    if (claims.authMethod !== 'operator' && session.ownerSub !== claims.sub) {
+      return res.status(403).json({ error: 'Not authorized to write to this session.' });
+    }
+    const rawContent =
+      typeof req.body?.content === 'string'
+        ? req.body.content
+        : typeof req.body?.text === 'string'
+          ? req.body.text
+          : '';
+    const content = rawContent.trim().slice(0, 4000);
+    if (!content) {
+      return res.status(400).json({ error: 'Message content cannot be empty.' });
+    }
+    const rawRole = String(req.body?.role ?? 'user').toLowerCase();
+    const role: StoredBridgeMessage['role'] =
+      rawRole === 'assistant' ? 'assistant' : rawRole === 'system' ? 'system' : 'user';
+    const msg: StoredBridgeMessage = {
+      id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      role,
+      content,
+      created_at: Date.now(),
+      source: typeof req.body?.source === 'string' ? req.body.source.slice(0, 40) : 'operator-ui',
+      agent_name:
+        typeof req.body?.agent_name === 'string' ? req.body.agent_name.slice(0, 48) : undefined,
+    };
+    session.messages.push(msg);
+    session.messages = session.messages.slice(-200);
+    session.updated_at = msg.created_at;
+    schedulePersist();
+
+    broadcastSessionSse(session.session_id, 'message', msg);
+    const ticketMatch = content.match(/\b([A-Z]{2,6}-\d{1,5})\b/);
+    const matchedTicket = ticketMatch
+      ? workspace.tickets.find((t) => t.key === ticketMatch[1])
+      : undefined;
+    appendFeedEvent({
+      id: `bridge-turn-${msg.id}`,
+      stream: 'agent_inbox',
+      eventType: role === 'user' ? 'agent.prompt' : 'agent.turn',
+      projectId: matchedTicket?.projectId ?? 'proj-offc',
+      ticketKey: matchedTicket?.key ?? ticketMatch?.[1],
+      actor: role === 'user' ? claims.name || 'You (Operator)' : msg.agent_name || 'Bridge Agent',
+      summary: `[${session.session_id.slice(0, 12)}] ${content.slice(0, 140)}`,
+      source: 'live',
+      agentSource: msg.source,
+    });
+
+    return res.status(201).json({ session_id: session.session_id, message: msg, messages: session.messages });
+  });
+
+  // Issue a short-lived single-use SSE stream ticket (keeps Bearer token out of query strings)
+  app.post('/v1/sessions/:id/stream-ticket', (req, res) => {
+    const claims = authenticateBridgeRequest(req);
+    if (!claims) return res.status(401).json({ error: 'Valid Authorization: Bearer token required.' });
+    const session = bridgeSessions.get(req.params.id);
+    if (!session) return res.status(404).json({ error: 'Bridge session not found.' });
+    if (claims.authMethod !== 'operator' && session.ownerSub !== claims.sub) {
+      return res.status(403).json({ error: 'Not authorized to stream this session.' });
+    }
+    const issued = streamTickets.issue(session.session_id, claims.sub);
+    return res.json({ ticket: issued.ticket, expires_at: issued.expiresAt });
+  });
+
+  // Live SSE stream for an individual bridge session
+  app.get('/v1/sessions/:id/stream', (req, res) => {
+    const sessionId = req.params.id;
+    const ticketParam = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const bearerClaims = authenticateBridgeRequest(req);
+    const ticketRec = ticketParam ? streamTickets.consume(ticketParam, sessionId) : null;
+    if (!bearerClaims && !ticketRec) {
+      return res.status(401).json({ error: 'Valid stream ticket or Bearer token required.' });
+    }
+    const session = bridgeSessions.get(sessionId);
+    if (!session) return res.status(404).json({ error: 'Bridge session not found.' });
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let subs = sessionSseClients.get(sessionId);
+    if (!subs) {
+      subs = new Set();
+      sessionSseClients.set(sessionId, subs);
+    }
+    subs.add(res);
+
+    writeSseFrame(res, 'snapshot', { session_id: sessionId, messages: session.messages });
+
+    const keepalive = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(keepalive);
+      }
+    }, 15_000);
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      const set = sessionSseClients.get(sessionId);
+      if (set) {
+        set.delete(res);
+        if (set.size === 0) sessionSseClients.delete(sessionId);
+      }
+    });
+  });
+
+  // Real Agent Source of Truth Ingestion Endpoint (Cursor / Cloud Agents / CI Runners)
+  app.post('/v1/ingest/turn', (req, res) => {
+    const claims = authenticateBridgeRequest(req);
+    if (!claims) {
+      return res.status(401).json({
+        error: 'Valid Authorization: Bearer token required (use session_token or AGENT_INGEST_TOKEN).',
+      });
+    }
+    try {
+      const turn = normalizeInboundAgentTurn(req.body);
+      const now = Date.now();
+
+      // 1. Resolve target session (provided ID, or latest active session, or auto-created inbox)
+      let session: StoredBridgeSession | undefined;
+      if (turn.sessionId) {
+        session = bridgeSessions.get(turn.sessionId);
+      }
+      if (!session) {
+        const sorted = Array.from(bridgeSessions.values()).sort((a, b) => b.updated_at - a.updated_at);
+        session = sorted[0];
+      }
+      if (!session) {
+        session = {
+          session_id: turn.sessionId || 'sess-agent-live',
+          title: 'Live Agent Turn Inbox',
+          workspace: 'blackboard',
+          ownerSub: claims.sub,
+          ownerEmail: claims.email,
+          agent_name: turn.agentName,
+          created_at: now,
+          updated_at: now,
+          messages: [],
+        };
+        bridgeSessions.set(session.session_id, session);
+      }
+
+      const msg: StoredBridgeMessage = {
+        id: `turn-${now}-${crypto.randomBytes(3).toString('hex')}`,
+        role: turn.role,
+        content: turn.content,
+        created_at: now,
+        source: turn.source,
+        agent_name: turn.agentName,
+        ticket_key: turn.ticketKey,
+      };
+      session.messages.push(msg);
+      session.messages = session.messages.slice(-200);
+      session.updated_at = now;
+      broadcastSessionSse(session.session_id, 'message', msg);
+
+      // 2. Resolve project & optional linked ticket
+      const matchedTicket = turn.ticketKey
+        ? workspace.tickets.find((t) => t.key.toUpperCase() === turn.ticketKey)
+        : undefined;
+      const matchedProject =
+        (matchedTicket && workspace.projects.find((p) => p.id === matchedTicket.projectId)) ||
+        (turn.projectKey && workspace.projects.find((p) => p.key.toUpperCase() === turn.projectKey)) ||
+        workspace.projects.find((p) => p.id === 'proj-offc') ||
+        workspace.projects[0];
+      const projectId = matchedProject?.id ?? 'proj-offc';
+
+      // 3. Append comment to matching ticket so Cursor/cloud turns attach directly to issues
+      let updatedTicket: WorkItem | null = null;
+      if (matchedTicket) {
+        const comment: TicketComment = {
+          id: `cmt-agent-${now}-${crypto.randomBytes(2).toString('hex')}`,
+          author: `${turn.agentName} (${turn.source})`,
+          role: 'agent',
+          body: turn.content.slice(0, 1200),
+          createdAt: now,
+        };
+        workspace.tickets = appendTicketComment(workspace.tickets, matchedTicket.id, comment);
+        updatedTicket = workspace.tickets.find((t) => t.id === matchedTicket.id) ?? null;
+        if (updatedTicket) {
+          broadcast('ticket:updated', updatedTicket);
+        }
+      }
+
+      // 4. Upsert live mission if included (real agent SoT!)
+      let upsertedMission: SubAgentMission | null = null;
+      if (turn.mission) {
+        upsertedMission = {
+          id: turn.mission.id,
+          projectId,
+          ticketKey: matchedTicket?.key ?? turn.ticketKey,
+          name: turn.mission.name,
+          task: turn.mission.task,
+          status: turn.mission.status,
+          progress: turn.mission.progress,
+          etaSeconds: turn.mission.etaSeconds,
+          gpuPercent: turn.mission.gpuPercent,
+          vramGb: turn.mission.vramGb,
+          hostNode: turn.mission.hostNode,
+          source: 'live',
+          agentSource: turn.source,
+          updatedAt: now,
+        };
+        const existsIdx = workspace.missions.findIndex((m) => m.id === upsertedMission!.id);
+        if (existsIdx >= 0) {
+          workspace.missions = workspace.missions.map((m, i) =>
+            i === existsIdx ? upsertedMission! : m,
+          );
+        } else {
+          workspace.missions = [upsertedMission, ...workspace.missions].slice(0, 20);
+        }
+        broadcast('missions:updated', workspace.missions);
+        broadcastFeedSse('missions', workspace.missions, projectId);
+      }
+
+      // 5. Update pushed real host telemetry if included
+      if (turn.telemetry) {
+        pushedTelemetry = { ...turn.telemetry, receivedAt: now };
+        const liveTelemetry = getHostTelemetry();
+        broadcastFeedSse('telemetry', liveTelemetry);
+      }
+
+      // 6. Append to unified feed + broadcast WS & SSE
+      const feedEvent = appendFeedEvent({
+        id: `bridge-turn-${msg.id}`,
+        stream: 'agent_inbox',
+        eventType: 'agent.turn',
+        projectId,
+        ticketKey: matchedTicket?.key ?? turn.ticketKey,
+        actor: turn.agentName,
+        summary: `[${turn.source}] ${turn.content.slice(0, 140)}`,
+        source: 'live',
+        agentSource: turn.source,
+      });
+
+      schedulePersist();
+
+      return res.status(201).json({
+        ingested: true,
+        session_id: session.session_id,
+        message: msg,
+        feedEvent,
+        mission: upsertedMission,
+        ticket: updatedTicket,
+        telemetry: getHostTelemetry(),
+      });
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid agent turn payload.',
+      });
+    }
+  });
+
+  // 1c. Create project
+  app.post('/api/projects', (req, res) => {
+    const { key, name, description, repoRef, leadName } = req.body ?? {};
+    if (typeof name !== 'string' || name.trim().length < 2) {
+      return res.status(400).json({ error: 'Project name must be at least 2 characters.' });
+    }
+    const normalizedKey = normalizeProjectKey(typeof key === 'string' && key.trim() ? key : name);
+    if (workspace.projects.some((p) => p.key === normalizedKey)) {
+      return res.status(409).json({ error: `Project key ${normalizedKey} already exists.` });
+    }
+    const project: Project = {
+      id: `proj-${normalizedKey.toLowerCase()}-${Date.now().toString(36).slice(-4)}`,
+      key: normalizedKey,
+      name: name.trim().slice(0, 64),
+      description:
+        typeof description === 'string' && description.trim()
+          ? description.trim().slice(0, 240)
+          : 'Engineering project workspace.',
+      repoRef:
+        typeof repoRef === 'string' && repoRef.trim()
+          ? repoRef.trim().slice(0, 80)
+          : `workspace/${normalizedKey.toLowerCase()}`,
+      defaultBranch: 'main',
+      leadName:
+        typeof leadName === 'string' && leadName.trim() ? leadName.trim().slice(0, 48) : 'You (Operator)',
+      createdAt: Date.now(),
+    };
+    workspace.projects = [...workspace.projects, project];
+    broadcast('project:created', project);
+    appendFeedEvent({
+      stream: 'tickets',
+      eventType: 'project.created',
+      projectId: project.id,
+      actor: project.leadName,
+      summary: `Created project ${project.key} (${project.name}).`,
+    });
+    return res.status(201).json({ project });
+  });
+
+  // 1d. Create ticket / work item
+  app.post('/api/tickets', (req, res) => {
+    const { projectId, title, description, kind, priority, assignee, labels, branchOrPr } = req.body ?? {};
+    if (typeof title !== 'string' || title.trim().length < 3) {
+      return res.status(400).json({ error: 'Ticket title must be at least 3 characters.' });
+    }
+    const targetProject =
+      workspace.projects.find((p) => p.id === projectId) ?? workspace.projects[0];
+    if (!targetProject) {
+      return res.status(400).json({ error: 'No target project available.' });
+    }
+    const validKinds = new Set<TicketKind>(['bug', 'feature', 'task', 'agent_run']);
+    const validPriorities = new Set<TicketPriority>(['p0', 'p1', 'p2', 'p3']);
+    const { number, key } = nextTicketKeyForProject(targetProject, workspace.tickets);
+    const now = Date.now();
+    const ticket: WorkItem = {
+      id: `tkt-${targetProject.key.toLowerCase()}-${number}-${now.toString(36).slice(-3)}`,
+      number,
+      key,
+      projectId: targetProject.id,
+      title: title.trim().slice(0, 140),
+      description: typeof description === 'string' ? description.trim().slice(0, 1200) : '',
+      kind: validKinds.has(kind) ? kind : 'task',
+      status: 'triage',
+      priority: validPriorities.has(priority) ? priority : 'p2',
+      assignee:
+        typeof assignee === 'string' && assignee.trim()
+          ? assignee.trim().slice(0, 48)
+          : 'Unassigned',
+      labels: Array.isArray(labels)
+        ? labels
+            .filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+            .map((l) => l.trim().slice(0, 24))
+            .slice(0, 6)
+        : [],
+      branchOrPr:
+        typeof branchOrPr === 'string' && branchOrPr.trim() ? branchOrPr.trim().slice(0, 80) : undefined,
+      comments: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    workspace.tickets = upsertTicket(workspace.tickets, ticket);
+    broadcast('ticket:created', ticket);
+    appendFeedEvent({
+      stream: 'tickets',
+      eventType: 'ticket.created',
+      projectId: targetProject.id,
+      ticketKey: ticket.key,
+      actor: 'You (Operator)',
+      summary: `Opened ${ticket.key}: ${ticket.title}`,
+    });
+    return res.status(201).json({ ticket });
+  });
+
+  // 1e. Update ticket status / priority / assignee / fields
+  app.patch('/api/tickets/:id', (req, res) => {
+    const existing = workspace.tickets.find((t) => t.id === req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Ticket not found.' });
+    }
+    const { status, priority, assignee, title, description, branchOrPr } = req.body ?? {};
+    const validStatuses = new Set<TicketStatus>([
+      'triage',
+      'in_progress',
+      'in_review',
+      'blocked',
+      'done',
+    ]);
+    const validPriorities = new Set<TicketPriority>(['p0', 'p1', 'p2', 'p3']);
+
+    const updated: WorkItem = {
+      ...existing,
+      status: validStatuses.has(status) ? status : existing.status,
+      priority: validPriorities.has(priority) ? priority : existing.priority,
+      assignee:
+        typeof assignee === 'string' && assignee.trim()
+          ? assignee.trim().slice(0, 48)
+          : existing.assignee,
+      title:
+        typeof title === 'string' && title.trim().length >= 3
+          ? title.trim().slice(0, 140)
+          : existing.title,
+      description:
+        typeof description === 'string' ? description.trim().slice(0, 1200) : existing.description,
+      branchOrPr:
+        typeof branchOrPr === 'string' ? branchOrPr.trim().slice(0, 80) || undefined : existing.branchOrPr,
+      updatedAt: Date.now(),
+    };
+    workspace.tickets = upsertTicket(workspace.tickets, updated);
+    broadcast('ticket:updated', updated);
+    appendFeedEvent({
+      stream: 'tickets',
+      eventType: 'ticket.updated',
+      projectId: updated.projectId,
+      ticketKey: updated.key,
+      actor: 'You (Operator)',
+      summary: `Updated ${updated.key} (${updated.status.replace('_', ' ')} · ${updated.priority.toUpperCase()} · ${updated.assignee}).`,
+    });
+    return res.json({ ticket: updated });
+  });
+
+  // 1f. Append ticket comment
+  app.post('/api/tickets/:id/comments', (req, res) => {
+    const existing = workspace.tickets.find((t) => t.id === req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Ticket not found.' });
+    }
+    const { body, author, role } = req.body ?? {};
+    if (typeof body !== 'string' || body.trim().length < 2) {
+      return res.status(400).json({ error: 'Comment text must be at least 2 characters.' });
+    }
+    const comment: TicketComment = {
+      id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      author:
+        typeof author === 'string' && author.trim() ? author.trim().slice(0, 48) : 'You (Operator)',
+      role: role === 'agent' || role === 'system' ? role : 'human',
+      body: body.trim().slice(0, 1200),
+      createdAt: Date.now(),
+    };
+    workspace.tickets = appendTicketComment(workspace.tickets, existing.id, comment);
+    const updated = workspace.tickets.find((t) => t.id === existing.id)!;
+    broadcast('ticket:updated', updated);
+    appendFeedEvent({
+      stream: 'tickets',
+      eventType: 'ticket.commented',
+      projectId: updated.projectId,
+      ticketKey: updated.key,
+      actor: comment.author,
+      summary: `Commented on ${updated.key}: "${comment.body.slice(0, 72)}"`,
+    });
+    return res.status(201).json({ ticket: updated, comment });
   });
 
   // 2. Host telemetry
@@ -954,6 +2258,7 @@ async function startServer() {
         broadcast('gate:created', createdGate);
       }
 
+      schedulePersist();
       return res.json({ card, createdGate });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Agent command failed.';
@@ -1057,6 +2362,7 @@ async function startServer() {
             if (!stroke || typeof stroke.id !== 'string' || !Array.isArray(stroke.points)) return;
             workspace.strokes = mergeStrokeIdempotent(workspace.strokes, stroke);
             broadcast('stroke:add', stroke, ws);
+            schedulePersist();
             break;
           }
           case 'stroke:remove': {
@@ -1064,11 +2370,13 @@ async function startServer() {
             if (!strokeId) return;
             workspace.strokes = removeStrokeById(workspace.strokes, strokeId);
             broadcast('stroke:remove', { id: strokeId }, ws);
+            schedulePersist();
             break;
           }
           case 'strokes:clear': {
             workspace.strokes = [];
             broadcast('strokes:clear', {}, ws);
+            schedulePersist();
             break;
           }
           case 'backdrop:set': {
@@ -1081,6 +2389,7 @@ async function startServer() {
             ) {
               workspace.backdropUrl = url;
               broadcast('backdrop:set', { backdropUrl: url }, ws);
+              schedulePersist();
             }
             break;
           }
@@ -1094,6 +2403,7 @@ async function startServer() {
               updatedAt: Number(doc.updatedAt) || Date.now(),
             });
             broadcast('doc:upsert', doc, ws);
+            schedulePersist();
             break;
           }
           case 'avatar:upsert': {
