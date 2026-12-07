@@ -1,0 +1,194 @@
+export type AppTab = 'board' | 'spatial' | 'missions' | 'security';
+
+export type StrokeTool = 'pen' | 'highlighter' | 'circle' | 'rect' | 'arrow' | 'eraser';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface SketchStroke {
+  id: string;
+  authorId: string;
+  authorName: string;
+  tool: StrokeTool;
+  color: string;
+  width: number;
+  points: Point2D[];
+  createdAt: number;
+}
+
+export interface SharedDocument {
+  id: string;
+  title: string;
+  kind: 'note' | 'spec' | 'schematic' | 'code';
+  content: string;
+  authorName: string;
+  updatedAt: number;
+  tags: string[];
+  imageUrl?: string;
+}
+
+export interface AvatarUser {
+  id: string;
+  name: string;
+  role: string;
+  color: string;
+  visorColor: string;
+  x: number;
+  z: number;
+  rotationY: number;
+  status: 'sketching' | 'reviewing' | 'commanding' | 'idle';
+  isSelf?: boolean;
+  isJarvis?: boolean;
+}
+
+export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
+
+export type GateStatus = 'pending' | 'approved' | 'modified' | 'rolled_back';
+
+export interface PermissionGate {
+  id: string;
+  title: string;
+  summary: string;
+  agentName: string;
+  hostMachine: string;
+  category: 'terminal' | 'git_push' | 'cloud_spend' | 'vault_unlock' | 'cad_export';
+  riskLevel: RiskLevel;
+  requiresBiometric: boolean;
+  payload: string;
+  modifiedPayload?: string;
+  estimatedCost?: string;
+  createdAt: number;
+  status: GateStatus;
+  decidedAt?: number;
+  signaturePreview?: string;
+}
+
+export interface SubAgentMission {
+  id: string;
+  name: string;
+  task: string;
+  status: 'running' | 'awaiting_gate' | 'completed' | 'queued';
+  progress: number;
+  etaSeconds: number;
+  gpuPercent: number;
+  vramGb: number;
+  hostNode: string;
+}
+
+export interface HostTelemetry {
+  hostName: string;
+  meshProtocol: string;
+  meshIp: string;
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  gpuPercent: number;
+  vramUsedGb: number;
+  vramTotalGb: number;
+  uptimeSeconds: number;
+  connectedPeers: number;
+  timestamp: number;
+}
+
+export interface MemoryGraphNode {
+  id: string;
+  label: string;
+  category: 'concept' | 'decision' | 'component' | 'action';
+}
+
+export interface MemoryGraphEdge {
+  from: string;
+  to: string;
+  relation: string;
+}
+
+export interface GenerativeDiffCard {
+  id: string;
+  type: 'diff';
+  title: string;
+  filePath: string;
+  summary: string;
+  hunks: Array<{
+    type: 'context' | 'add' | 'remove';
+    line: string;
+  }>;
+  createdAt: number;
+}
+
+export interface GenerativeCadCard {
+  id: string;
+  type: 'cad';
+  title: string;
+  summary: string;
+  shape: 'actuator' | 'enclosure' | 'drone_frame' | 'sensor_pod';
+  dimensionsMm: { x: number; y: number; z: number };
+  material: string;
+  massGrams: number;
+  notes: string[];
+  createdAt: number;
+}
+
+export interface GenerativeSummaryCard {
+  id: string;
+  type: 'summary';
+  title: string;
+  overview: string;
+  keyDecisions: string[];
+  actionItems: Array<{ owner: string; task: string; priority: 'high' | 'normal' }>;
+  memoryNodes: MemoryGraphNode[];
+  memoryEdges: MemoryGraphEdge[];
+  createdAt: number;
+}
+
+export interface GenerativeTelemetryCard {
+  id: string;
+  type: 'telemetry';
+  title: string;
+  summary: string;
+  metrics: Array<{ label: string; value: string; delta: string; status: 'nominal' | 'caution' | 'critical' }>;
+  series: number[];
+  createdAt: number;
+}
+
+export type GenerativeCard =
+  | GenerativeDiffCard
+  | GenerativeCadCard
+  | GenerativeSummaryCard
+  | GenerativeTelemetryCard;
+
+export interface QueuedOfflineCommand {
+  id: string;
+  prompt: string;
+  mode: 'voice' | 'text' | 'sketch';
+  queuedAt: number;
+  status: 'queued' | 'syncing' | 'executed' | 'failed';
+  imageSnapshot?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: number;
+  eventType: 'device_paired' | 'gate_approved' | 'gate_modified' | 'gate_rolled_back' | 'biometric_verified';
+  actorDeviceId: string;
+  keyFingerprint: string;
+  targetId: string;
+  summary: string;
+  signature: string;
+  biometricVerified: boolean;
+  prevHash: string;
+  entryHash: string;
+}
+
+export interface WorkspaceState {
+  roomId: string;
+  strokes: SketchStroke[];
+  documents: SharedDocument[];
+  avatars: AvatarUser[];
+  backdropUrl: string | null;
+  gates: PermissionGate[];
+  missions: SubAgentMission[];
+  cards: GenerativeCard[];
+  auditLog: AuditLogEntry[];
+}
