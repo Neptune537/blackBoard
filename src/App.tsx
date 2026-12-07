@@ -10,8 +10,10 @@ import { SecurityAuditView } from './components/SecurityAuditView';
 import { SharedDocsPanel } from './components/SharedDocsPanel';
 import { SpatialViewfinder3D } from './components/SpatialViewfinder3D';
 import {
+  bridgeMessageToFeedCard,
   createAgentBridgeClient,
   DEFAULT_BRIDGE_URL,
+  diffNewBridgeMessages,
   formatAskAgentLabel,
   loadSavedAgentName,
   saveAgentName,
@@ -20,6 +22,7 @@ import type {
   AppTab,
   AuditLogEntry,
   AvatarUser,
+  GenerativeAgentMessageCard,
   GenerativeCadCard,
   GenerativeCard,
   GenerativeDiffCard,
@@ -138,6 +141,12 @@ export default function App() {
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const offscreenMirrorRef = useRef<HTMLCanvasElement | null>(null);
   const flushingRef = useRef(false);
+  /** Bridge message ids already mirrored into the generative feed (session-scoped). */
+  const mirroredBridgeMsgIdsRef = useRef<Set<string>>(new Set());
+  const agentNameRef = useRef(agentName);
+  useEffect(() => {
+    agentNameRef.current = agentName;
+  }, [agentName]);
 
   // Keep a persistent offscreen mirror of the 2D canvas so Spatial 3D always displays live strokes
   const handleCanvasReady = useCallback((canvas: HTMLCanvasElement | null) => {
@@ -336,6 +345,45 @@ export default function App() {
                 prev.some((c) => c.id === msg.payload.id) ? prev : [msg.payload, ...prev],
               );
               break;
+            case 'agent:message': {
+              // Optional non-bridge agent turns POSTed to /api/agent/message
+              const payload = msg.payload as {
+                card?: GenerativeAgentMessageCard;
+                message?: { id?: string; role?: string; content?: string; createdAt?: number };
+                agentName?: string;
+              };
+              if (payload?.card && typeof payload.card.id === 'string') {
+                setCards((prev) =>
+                  prev.some((c) => c.id === payload.card!.id)
+                    ? prev
+                    : [payload.card!, ...prev],
+                );
+              } else if (payload?.message?.content) {
+                const roleRaw = String(payload.message.role || 'assistant').toLowerCase();
+                const role: GenerativeAgentMessageCard['role'] =
+                  roleRaw === 'user' || roleRaw === 'system' ? roleRaw : 'assistant';
+                const card: GenerativeAgentMessageCard = {
+                  id: `agent-ws-${payload.message.id || Date.now()}`,
+                  type: 'agent',
+                  title:
+                    role === 'assistant'
+                      ? `${payload.agentName || agentNameRef.current} reply`
+                      : role === 'user'
+                        ? 'Operator message'
+                        : 'Agent system note',
+                  summary: String(payload.message.content).slice(0, 140),
+                  role,
+                  content: String(payload.message.content),
+                  agentName: payload.agentName || agentNameRef.current,
+                  source: 'ws',
+                  createdAt: Number(payload.message.createdAt) || Date.now(),
+                };
+                setCards((prev) =>
+                  prev.some((c) => c.id === card.id) ? prev : [card, ...prev],
+                );
+              }
+              break;
+            }
             case 'gate:created':
               setGates((prev) =>
                 prev.some((g) => g.id === msg.payload.id) ? prev : [msg.payload, ...prev],
@@ -405,6 +453,49 @@ export default function App() {
     }, 8000);
     return () => clearInterval(id);
   }, [isOffline]);
+
+  // Track whether we have bootstrapped (seeded) existing inbox ids for the active session
+  const bridgeFeedBootstrappedRef = useRef(false);
+
+  // Reset mirrored bridge ids when the Office Live session changes or disconnects
+  useEffect(() => {
+    mirroredBridgeMsgIdsRef.current = new Set();
+    bridgeFeedBootstrappedRef.current = false;
+  }, [bridgeState.session?.sessionId, bridgeState.auth?.sessionToken]);
+
+  // Mirror *new* bridge inbox turns into the generative card feed (does not touch Gemini Jarvis).
+  // First snapshot after session open only seeds ids so history does not flood the card deck.
+  useEffect(() => {
+    if (!bridgeState.session) return;
+
+    if (!bridgeFeedBootstrappedRef.current) {
+      for (const msg of bridgeState.messages) {
+        if (msg?.id) mirroredBridgeMsgIdsRef.current.add(msg.id);
+      }
+      bridgeFeedBootstrappedRef.current = true;
+      return;
+    }
+
+    const fresh = diffNewBridgeMessages(
+      bridgeState.messages,
+      mirroredBridgeMsgIdsRef.current,
+      true,
+    );
+    if (fresh.length === 0) return;
+
+    const feedCards: GenerativeAgentMessageCard[] = fresh
+      .filter((m) => m.role === 'assistant' || m.role === 'user')
+      .map((m) => bridgeMessageToFeedCard(m, agentName));
+
+    if (feedCards.length === 0) return;
+
+    setCards((prev) => {
+      const existing = new Set(prev.map((c) => c.id));
+      const toAdd = feedCards.filter((c) => !existing.has(c.id));
+      if (toAdd.length === 0) return prev;
+      return [...toAdd.reverse(), ...prev];
+    });
+  }, [bridgeState.messages, bridgeState.session, agentName]);
 
   // Dispatch a command directly to the agent API
   const executeJarvisCommand = useCallback(

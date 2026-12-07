@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Box, Check, Code2, Cpu, GitCompare, Network } from 'lucide-react';
+import { Box, Check, Code2, Cpu, GitCompare, MessageSquare, Network } from 'lucide-react';
 import type {
+  GenerativeAgentMessageCard,
   GenerativeCadCard,
   GenerativeCard,
   GenerativeDiffCard,
@@ -306,13 +307,39 @@ const TelemetryCardView: React.FC<{ card: GenerativeTelemetryCard }> = ({ card }
   );
 };
 
+const AgentMessageCardView: React.FC<{ card: GenerativeAgentMessageCard }> = ({ card }) => {
+  const roleLabel =
+    card.role === 'user' ? 'Operator' : card.role === 'system' ? 'System' : card.agentName || 'Agent';
+  const sourceLabel =
+    card.source === 'bridge' ? 'Office Live bridge' : card.source === 'api' ? 'Agent API' : 'WebSocket';
+
+  return (
+    <article className="bg-[#141B29] border border-slate-800/90 rounded-xl p-5">
+      <div className="flex items-center gap-2 text-xs text-slate-400">
+        <MessageSquare className="w-3.5 h-3.5 text-blue-400" />
+        <span>Agent Turn</span>
+        <span aria-hidden="true">·</span>
+        <span className="text-slate-300">{roleLabel}</span>
+        <span aria-hidden="true">·</span>
+        <span className="font-mono text-slate-500">{sourceLabel}</span>
+        <span aria-hidden="true">·</span>
+        <span className="font-mono tabular-nums">{formatShortTime(card.createdAt)}</span>
+      </div>
+      <h3 className="mt-1.5 text-base font-semibold text-slate-100">{card.title}</h3>
+      <p className="mt-2 text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">{card.content}</p>
+    </article>
+  );
+};
+
 export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
   agentName,
   cards,
   onInspectCadIn3D,
   onSaveDiffAsDoc,
 }) => {
-  const [filter, setFilter] = useState<'all' | 'summary' | 'diff' | 'cad' | 'telemetry'>('all');
+  const [filter, setFilter] = useState<
+    'all' | 'summary' | 'diff' | 'cad' | 'telemetry' | 'agent'
+  >('all');
 
   const filtered = filter === 'all' ? cards : cards.filter((c) => c.type === filter);
 
@@ -322,7 +349,7 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
         <div>
           <h2 className="text-base font-semibold text-slate-100">{agentName} Interactive Feed</h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Structured diffs, 3D CAD previews, and session memory graphs synthesized from the board.
+            Structured diffs, 3D CAD previews, live agent turns, and session memory graphs synthesized from the board.
           </p>
         </div>
 
@@ -330,6 +357,7 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
           {(
             [
               { id: 'all', label: 'All' },
+              { id: 'agent', label: 'Agent' },
               { id: 'summary', label: 'Summaries' },
               { id: 'diff', label: 'Diffs' },
               { id: 'cad', label: '3D CAD' },
@@ -356,7 +384,7 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
         <div className="bg-[#141B29] border border-slate-800 rounded-xl p-8 text-center">
           <p className="text-sm text-slate-300">No cards in this view yet.</p>
           <p className="mt-1 text-xs text-slate-400">
-            Circle a component on the Blackboard or ask {agentName} to generate a diff, CAD model, or summary.
+            Circle a component on the Blackboard, connect the Office Live bridge for a ticking inbox, or ask {agentName} to generate a diff, CAD model, or summary.
           </p>
         </div>
       ) : (
@@ -370,6 +398,9 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
             }
             if (card.type === 'telemetry') {
               return <TelemetryCardView key={card.id} card={card} />;
+            }
+            if (card.type === 'agent') {
+              return <AgentMessageCardView key={card.id} card={card} />;
             }
             return (
               <article

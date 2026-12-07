@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bridgeMessageToFeedCard,
+  BRIDGE_INBOX_POLL_MS,
   createAgentBridgeClient,
   DEFAULT_AGENT_NAME,
+  diffNewBridgeMessages,
   extractAuthSession,
   extractCreatedSession,
   formatAskAgentLabel,
@@ -135,4 +138,36 @@ test('normalizeBridgeMessages deduplicates IDs and extracts replies cleanly', ()
   });
   assert.equal(result.length, 2);
   assert.equal(result[1].content, 'Ping Office Live');
+});
+
+test('BRIDGE_INBOX_POLL_MS stays in the 1–2s ticking window', () => {
+  assert.ok(BRIDGE_INBOX_POLL_MS >= 1000 && BRIDGE_INBOX_POLL_MS <= 2000);
+});
+
+test('bridgeMessageToFeedCard maps assistant turns into agent feed cards', () => {
+  const card = bridgeMessageToFeedCard(
+    { id: 'm9', role: 'assistant', content: 'Thermal FEA cleared', createdAt: 42 },
+    'Kuroshio',
+  );
+  assert.equal(card.type, 'agent');
+  assert.equal(card.role, 'assistant');
+  assert.equal(card.source, 'bridge');
+  assert.equal(card.bridgeMessageId, 'm9');
+  assert.equal(card.agentName, 'Kuroshio');
+  assert.match(card.title, /Kuroshio/);
+});
+
+test('diffNewBridgeMessages only returns unseen ids and can mark them', () => {
+  const seen = new Set<string>(['m1']);
+  const fresh = diffNewBridgeMessages(
+    [
+      { id: 'm1', role: 'user', content: 'old', createdAt: 1 },
+      { id: 'm2', role: 'assistant', content: 'new', createdAt: 2 },
+    ],
+    seen,
+    true,
+  );
+  assert.equal(fresh.length, 1);
+  assert.equal(fresh[0].id, 'm2');
+  assert.equal(seen.has('m2'), true);
 });

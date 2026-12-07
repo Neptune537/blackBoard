@@ -23,6 +23,7 @@ import {
 import type {
   AuditLogEntry,
   AvatarUser,
+  GenerativeAgentMessageCard,
   GenerativeCard,
   HostTelemetry,
   PermissionGate,
@@ -958,6 +959,72 @@ async function startServer() {
       const message = err instanceof Error ? err.message : 'Agent command failed.';
       return res.status(502).json({ error: message });
     }
+  });
+
+  // Optional: accept agent turns from non-bridge agents and broadcast agent:message over /ws
+  app.post('/api/agent/message', (req, res) => {
+    const body = req.body ?? {};
+    const content =
+      typeof body.content === 'string'
+        ? body.content.trim()
+        : typeof body.text === 'string'
+          ? body.text.trim()
+          : '';
+    if (!content) {
+      return res.status(400).json({ error: 'content (or text) is required.' });
+    }
+    if (content.length > 8000) {
+      return res.status(400).json({ error: 'content exceeds 8000 characters.' });
+    }
+
+    const roleRaw = String(body.role ?? 'assistant').toLowerCase();
+    const role: GenerativeAgentMessageCard['role'] =
+      roleRaw === 'user' || roleRaw === 'system' ? roleRaw : 'assistant';
+    const resolvedAgent =
+      typeof body.agentName === 'string' && body.agentName.trim()
+        ? body.agentName.trim().slice(0, 32)
+        : 'Your Agent';
+    const now = Date.now();
+    const messageId =
+      typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim().slice(0, 120)
+        : `agent-msg-${now}`;
+
+    const card: GenerativeAgentMessageCard = {
+      id: `agent-card-${messageId}`,
+      type: 'agent',
+      title:
+        typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 120)
+          : role === 'assistant'
+            ? `${resolvedAgent} reply`
+            : role === 'user'
+              ? 'Operator message'
+              : 'Agent system note',
+      summary: content.length > 140 ? `${content.slice(0, 137)}…` : content,
+      role,
+      content,
+      agentName: resolvedAgent,
+      source: 'api',
+      bridgeMessageId: messageId,
+      createdAt: now,
+    };
+
+    workspace.cards = [card, ...workspace.cards].slice(0, 40);
+    const messagePayload = {
+      id: messageId,
+      role,
+      content,
+      createdAt: now,
+    };
+    broadcast('agent:message', {
+      card,
+      message: messagePayload,
+      agentName: resolvedAgent,
+    });
+    broadcast('card:created', card);
+
+    return res.status(201).json({ ok: true, card, message: messagePayload });
   });
 
   // HTTP + WebSocket Server on single port 3000
