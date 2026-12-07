@@ -60,7 +60,7 @@ const SAMPLE_TICKETS: WorkItem[] = [
     kind: 'task',
     status: 'done',
     priority: 'p1',
-    assignee: 'Your Agent',
+    assignee: 'Levi',
     labels: ['cad'],
     comments: [],
     createdAt: 1000,

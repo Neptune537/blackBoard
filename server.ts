@@ -433,7 +433,7 @@ const workspace: WorkspaceState = {
   avatars: [
     {
       id: 'avatar-jarvis',
-      name: 'Your Agent',
+      name: 'Levi',
       role: 'Personal Agent',
       color: '#3B82F6',
       visorColor: '#93C5FD',
@@ -1939,7 +1939,7 @@ async function startServer() {
     try {
       const { imageDataUrl, focusNote, agentName } = req.body ?? {};
       const resolvedAgent =
-        typeof agentName === 'string' && agentName.trim() ? agentName.trim().slice(0, 32) : 'Your Agent';
+        typeof agentName === 'string' && agentName.trim() ? agentName.trim().slice(0, 32) : 'Levi';
       const ai = getGeminiClient();
 
       const docContext = workspace.documents
@@ -2067,7 +2067,7 @@ async function startServer() {
     try {
       const { prompt, imageDataUrl, mode, agentName } = req.body ?? {};
       const resolvedAgent =
-        typeof agentName === 'string' && agentName.trim() ? agentName.trim().slice(0, 32) : 'Your Agent';
+        typeof agentName === 'string' && agentName.trim() ? agentName.trim().slice(0, 32) : 'Levi';
       if (typeof prompt !== 'string' || prompt.trim().length < 2) {
         return res.status(400).json({ error: `Please provide a command for ${resolvedAgent}.` });
       }
@@ -2288,7 +2288,7 @@ async function startServer() {
     const resolvedAgent =
       typeof body.agentName === 'string' && body.agentName.trim()
         ? body.agentName.trim().slice(0, 32)
-        : 'Your Agent';
+        : 'Levi';
     const now = Date.now();
     const messageId =
       typeof body.id === 'string' && body.id.trim()

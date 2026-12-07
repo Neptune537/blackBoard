@@ -1,14 +1,23 @@
 import type { UnifiedFeedEvent } from '../types/blackboard';
 import { DEFAULT_BRIDGE_URL, type BridgeMessage } from './agentBridge';
 
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  } catch {
+    return /^(localhost|127\.0\.0\.1)$/i.test(origin);
+  }
+}
+
 /**
  * Resolves the smartest default bridge URL for the current runtime:
  * - If VITE_BRIDGE_URL is explicitly configured, always honor it.
- * - If running in a browser on a non-localhost origin (e.g. Cloud Run / remote deploy),
- *   default to the built-in same-origin bridge (window.location.origin) so localhost:8787
- *   does not fail with mixed-content or unreachable errors.
- * - On local dev (localhost / 127.0.0.1), default to same-origin built-in bridge so
- *   auth/chat/live-ticking work out of the box, while keeping 127.0.0.1:8787 a 1-click preset.
+ * - On local loopback (happy path for Office + Levi), default to the local Rust
+ *   bridge at 127.0.0.1:8787 — Google GIS is the only user handshake; no pair-token paste.
+ * - On a remote / hosted origin (Cloud Run, phone off-LAN), default to the built-in
+ *   same-origin `/v1` bridge so mixed-content to localhost:8787 is avoided; use a
+ *   deep-link / QR (or explicit VITE_BRIDGE_URL) for remote Office fallback.
  */
 export function resolveDefaultBridgeUrl(
   envBridgeUrl: string | undefined,
@@ -19,7 +28,7 @@ export function resolveDefaultBridgeUrl(
     return explicit.replace(/\/+$/, '');
   }
   const origin = (windowOrigin || '').trim();
-  if (origin && /^https?:\/\//i.test(origin)) {
+  if (origin && /^https?:\/\//i.test(origin) && !isLoopbackOrigin(origin)) {
     return origin.replace(/\/+$/, '');
   }
   return DEFAULT_BRIDGE_URL;

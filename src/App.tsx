@@ -25,9 +25,12 @@ import { SpatialViewfinder3D } from './components/SpatialViewfinder3D';
 import { TicketsView } from './components/TicketsView';
 import {
   createAgentBridgeClient,
+  DEFAULT_AGENT_ID,
+  DEFAULT_AGENT_NAME,
   formatAskAgentLabel,
   loadSavedAgentName,
   normalizeBridgeMessages,
+  parseBridgeDeepLink,
   saveAgentName,
 } from './utils/agentBridge';
 import {
@@ -155,17 +158,23 @@ export default function App() {
   }, []);
 
   // Office Live / Built-in studio_website_agent_bridge state (session_token kept strictly in React memory)
-  const [bridgeState, setBridgeState] = useState<ActiveBridgeState>(() => ({
-    bridgeUrl: resolveDefaultBridgeUrl(
-      import.meta.env.VITE_BRIDGE_URL as string | undefined,
-      typeof window !== 'undefined' ? window.location.origin : undefined,
-    ),
-    auth: null,
-    session: null,
-    messages: [],
-  }));
+  const [bridgeState, setBridgeState] = useState<ActiveBridgeState>(() => {
+    const fromDeepLink =
+      typeof window !== 'undefined' ? parseBridgeDeepLink(window.location) : { source: 'none' as const };
+    return {
+      bridgeUrl:
+        fromDeepLink.bridgeUrl ||
+        resolveDefaultBridgeUrl(
+          import.meta.env.VITE_BRIDGE_URL as string | undefined,
+          typeof window !== 'undefined' ? window.location.origin : undefined,
+        ),
+      auth: null,
+      session: null,
+      messages: [],
+    };
+  });
 
-  // Auto-restore Firebase Google sign-in across reloads and open a live built-in bridge session
+  // Auto-restore Firebase Google sign-in across reloads and open a live bridge session (default agent levi)
   const bridgeAuthPresentRef = useRef(false);
   useEffect(() => {
     bridgeAuthPresentRef.current = Boolean(bridgeState.auth);
@@ -187,25 +196,33 @@ export default function App() {
             import.meta.env.VITE_BRIDGE_URL as string | undefined,
             typeof window !== 'undefined' ? window.location.origin : undefined,
           );
-          const client = createAgentBridgeClient(defaultUrl);
+          const client = createAgentBridgeClient(
+            bridgeState.bridgeUrl || defaultUrl,
+          );
           const authRes = await client.exchangeFirebaseIdToken(idToken);
           const sessionTitle = 'Blackboard HUD Session';
           const session = await client.createSession(authRes.sessionToken, {
             title: sessionTitle,
             workspace: 'blackboard',
+            agentId: DEFAULT_AGENT_ID,
           });
           const messages = await client
             .listMessages(authRes.sessionToken, session.sessionId)
             .catch(() => []);
-          void recordOperatorSessionMeta(fbUser, session.sessionId, sessionTitle, defaultUrl).catch(
-            () => {},
-          );
+          const discovered = session.agentName || authRes.agentName || DEFAULT_AGENT_NAME;
+          setAgentName(saveAgentName(discovered));
+          void recordOperatorSessionMeta(
+            fbUser,
+            session.sessionId,
+            sessionTitle,
+            client.baseUrl,
+          ).catch(() => {});
           setBridgeState((prev) =>
             prev.auth
               ? prev
               : {
                   ...prev,
-                  bridgeUrl: defaultUrl,
+                  bridgeUrl: client.baseUrl,
                   auth: authRes,
                   session,
                   messages,
@@ -217,6 +234,8 @@ export default function App() {
       })();
     });
     return unsubscribe;
+    // Intentionally once on mount; bridge URL deep-link may update separately.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Live Auto-Tick Feed state (SSE + resilient smart polling for external REST-only bridges)
@@ -240,6 +259,35 @@ export default function App() {
     kind: 'info' | 'error' | 'success';
     text: string;
   } | null>(null);
+
+  // Remote/fallback deep-link only: blackboard://pair?bridge=… or ?bridge= on HTTPS.
+  // Never used as the local happy path; does not solicit pair-token paste.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const applyDeepLink = (raw: string | Location) => {
+      const parsed = parseBridgeDeepLink(raw);
+      if (!parsed.bridgeUrl) return;
+      setBridgeState((prev) =>
+        prev.bridgeUrl === parsed.bridgeUrl ? prev : { ...prev, bridgeUrl: parsed.bridgeUrl! },
+      );
+      setBannerNotice({
+        kind: 'info',
+        text: 'Opened Office via deep link / QR. Sign in with Google to chat Levi — no pair token paste.',
+      });
+      setGoogleAuthModalOpen(true);
+    };
+
+    applyDeepLink(window.location);
+
+    const onMessage = (event: MessageEvent) => {
+      if (typeof event.data === 'string' && event.data.toLowerCase().startsWith('blackboard:')) {
+        applyDeepLink(event.data);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   // Selected 3D CAD card & camera focus for Spatial Viewfinder
   const [activeCadCard, setActiveCadCard] = useState<GenerativeCadCard | null>(null);
