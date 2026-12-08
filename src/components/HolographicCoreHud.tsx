@@ -472,7 +472,7 @@ export const HolographicCoreHud: React.FC<HolographicCoreHudProps> = ({
             <div className="text-xs text-cyan-50/90 truncate">
               {signedInIdentity
                 ? `Operator: ${signedInIdentity} · Session ${bridgeState.session?.sessionId ?? 'active'}`
-                : 'Sign in with Google Identity Services to open a Bearer session on your Office Live bridge.'}
+                : `Sign in with Google to chat ${agentName}. No pair token — Office binds automatically.`}
             </div>
             <button
               type="button"
@@ -484,7 +484,7 @@ export const HolographicCoreHud: React.FC<HolographicCoreHudProps> = ({
               ) : (
                 <LogIn className="w-3.5 h-3.5" />
               )}
-              <span>{signedInIdentity ? 'Manage Google Auth & Session' : 'Sign in with Google'}</span>
+              <span>{signedInIdentity ? `Chat ${agentName}` : 'Sign in with Google'}</span>
             </button>
           </div>
 

@@ -19,8 +19,11 @@ import {
 } from 'lucide-react';
 import {
   createAgentBridgeClient,
+  DEFAULT_AGENT_ID,
+  DEFAULT_AGENT_NAME,
   DEFAULT_BRIDGE_URL,
   formatAskAgentLabel,
+  formatBridgeUnreachableMessage,
   loadSavedGoogleClientId,
   normalizeAgentName,
   normalizeBridgeUrl,
@@ -157,14 +160,13 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
       const session = await client.createSession(auth.sessionToken, {
         title: sessionTitle,
         workspace: 'blackboard',
+        agentId: DEFAULT_AGENT_ID,
       });
       const messages = await client
         .listMessages(auth.sessionToken, session.sessionId)
         .catch(() => []);
-      const discoveredAgent = session.agentName || auth.agentName;
-      if (discoveredAgent) {
-        onRenameAgent(discoveredAgent);
-      }
+      const discoveredAgent = session.agentName || auth.agentName || DEFAULT_AGENT_NAME;
+      onRenameAgent(discoveredAgent);
 
       void recordOperatorSessionMeta(
         user,
@@ -181,7 +183,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
       }));
       setHealth((prev) => ({ ...(prev ?? { reachable: true }), reachable: true }));
       setNotice(
-        `Signed in with Google (${user.email}) and opened live auto-ticking session ${session.sessionId}.`,
+        `Signed in with Google (${user.email}) — chatting with ${discoveredAgent}. No pair token needed.`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
@@ -204,15 +206,14 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
         const session = await client.createSession(auth.sessionToken, {
           title: 'Blackboard Studio Session',
           workspace: 'blackboard',
+          agentId: DEFAULT_AGENT_ID,
         });
         const messages = await client
           .listMessages(auth.sessionToken, session.sessionId)
           .catch(() => []);
 
-        const discoveredAgent = session.agentName || auth.agentName;
-        if (discoveredAgent) {
-          onRenameAgent(discoveredAgent);
-        }
+        const discoveredAgent = session.agentName || auth.agentName || DEFAULT_AGENT_NAME;
+        onRenameAgent(discoveredAgent);
 
         onUpdateBridgeState((prev) => ({
           ...prev,
@@ -221,9 +222,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
           messages,
         }));
         setHealth((prev) => ({ ...(prev ?? { reachable: true }), reachable: true }));
-        setNotice(
-          `Signed in via Google GIS and opened Office Live bridge session ${session.sessionId}.`,
-        );
+        setNotice(`Signed in with Google — chatting with ${discoveredAgent}.`);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Google token exchange failed.');
       } finally {
@@ -247,18 +246,23 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
         setHealth(info);
         if (info.agentName) {
           onRenameAgent(info.agentName);
+        } else if (info.reachable) {
+          onRenameAgent(DEFAULT_AGENT_NAME);
         }
         if (!info.reachable) {
-          if (!silentOnUnreachable) setNotice(null);
+          if (!silentOnUnreachable) {
+            setNotice(null);
+            setError(info.error || formatBridgeUnreachableMessage(normalized));
+          }
         } else {
           setNotice(
-            `Bridge reachable at ${normalized}${info.probedEndpoint ? ` (${info.probedEndpoint})` : ''}. Ready for GIS sign-in.`,
+            `Office ready · ${info.agentName || DEFAULT_AGENT_NAME}. Sign in with Google to chat — no pair token.`,
           );
         }
       } catch (err) {
-        setHealth({ reachable: false });
+        setHealth({ reachable: false, error: formatBridgeUnreachableMessage(urlInput) });
         if (!silentOnUnreachable) {
-          setError(err instanceof Error ? err.message : 'Invalid bridge URL.');
+          setError(err instanceof Error ? err.message : formatBridgeUnreachableMessage(urlInput));
         }
       } finally {
         setChecking(false);
@@ -362,6 +366,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
       const session = await client.createSession(auth.sessionToken, {
         title: 'Blackboard Live Agent Inbox',
         workspace: 'blackboard',
+        agentId: DEFAULT_AGENT_ID,
       });
       const messages = await client
         .listMessages(auth.sessionToken, session.sessionId)
@@ -375,7 +380,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
       setOperatorPasscode('');
       setHealth((prev) => ({ ...(prev ?? { reachable: true, mode: 'builtin' }), reachable: true, operatorClaimed: true }));
       setNotice(
-        `${isClaim ? 'Claimed operator token and opened' : 'Signed in and opened'} live auto-ticking session ${session.sessionId}.`,
+        `${isClaim ? 'Claimed operator token and opened' : 'Signed in and opened'} session with ${session.agentName || DEFAULT_AGENT_NAME}.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Operator authentication failed.');
@@ -446,10 +451,9 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
       const session = await client.createSession(bridgeState.auth.sessionToken, {
         title: `Blackboard Session ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
         workspace: 'blackboard',
+        agentId: DEFAULT_AGENT_ID,
       });
-      if (session.agentName) {
-        onRenameAgent(session.agentName);
-      }
+      onRenameAgent(session.agentName || DEFAULT_AGENT_NAME);
       onUpdateBridgeState((prev) => ({
         ...prev,
         session,
@@ -609,10 +613,11 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
             </span>
           </div>
           <h2 className="hud-heading mt-1.5 text-lg font-bold text-cyan-50">
-            studio_website_agent_bridge Connection
+            Chat with {displayAgent}
           </h2>
           <p className="mt-1 text-sm text-cyan-200/70 max-w-2xl leading-relaxed">
-            Name your personal agent and connect Blackboard to your local Rust bridge using Google Identity Services (GIS). The frontend only needs <span className="font-mono text-cyan-100">VITE_BRIDGE_URL</span>—no client secrets or pair tokens are ever stored in the browser, and the Bearer <span className="font-mono text-cyan-100">session_token</span> stays strictly in memory.
+            Happy path: Sign in with Google → chat {displayAgent}. Office auto-binds on the bridge;
+            you never paste a pair token. Deep-link / QR is only for remote fallback.
           </p>
         </div>
 
@@ -636,14 +641,14 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
         >
           <div className="flex-1">
             <label htmlFor="agent-name-settings-input" className="block text-xs text-slate-400 mb-1.5">
-              Your Agent&apos;s Name (shown in &ldquo;{formatAskAgentLabel(displayAgent)}&rdquo;)
+              Display name (default Levi · &ldquo;{formatAskAgentLabel(displayAgent)}&rdquo;)
             </label>
             <input
               id="agent-name-settings-input"
               type="text"
               value={agentNameInput}
               onChange={(e) => setAgentNameInput(e.target.value)}
-              placeholder="e.g., Kuroshio"
+              placeholder={DEFAULT_AGENT_NAME}
               maxLength={32}
               className="w-full px-3.5 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
             />
@@ -689,7 +694,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
                     : 'bg-[#04090D] border-cyan-500/25 text-cyan-300/75 hover:text-cyan-100'
                 }`}
               >
-                External Rust (:8787)
+                Local Office bridge
               </button>
             </div>
           </div>
@@ -700,7 +705,7 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
               type="url"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder={currentOrigin}
+              placeholder={DEFAULT_BRIDGE_URL}
               className="flex-1 px-3.5 py-2 rounded-lg bg-[#0B0F17] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
             />
 
@@ -710,9 +715,13 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-cyan-400 text-[#050A0E] hover:bg-cyan-300 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
-              {checking ? 'Checking Bridge...' : 'Check Bridge'}
+              {checking ? 'Checking Office…' : 'Check Office'}
             </button>
           </div>
+          <p className="text-[11px] text-slate-500">
+            Remote fallback: open a host QR / <span className="font-mono">blackboard://pair?bridge=…</span>{' '}
+            deep link — still no token paste.
+          </p>
         </form>
       </div>
 
@@ -739,7 +748,8 @@ export const AgentBridgePanel: React.FC<AgentBridgePanelProps> = ({
         <div className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-1">
           <div>{health.error}</div>
           <div className="text-amber-300/80">
-            Verify <span className="font-mono">BRIDGE_CORS_ORIGIN=&apos;{currentOrigin}&apos;</span> is allowed by your running bridge.
+            Local path: start the Office launcher, then Sign in with Google. Off-LAN: use the host QR /
+            deep link.
           </div>
         </div>
       )}

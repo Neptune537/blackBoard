@@ -1,13 +1,19 @@
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8787';
-export const DEFAULT_AGENT_NAME = 'Your Agent';
+/** Display name for Office manager when bridge has not advertised one yet. */
+export const DEFAULT_AGENT_NAME = 'Levi';
+/** Product default agent_id for POST /v1/sessions (omit or send "levi"). */
+export const DEFAULT_AGENT_ID = 'levi';
 /** Poll interval for bridge inbox while a session is active (no SSE on the bridge). */
 export const BRIDGE_INBOX_POLL_MS = 1500;
 const AGENT_NAME_STORAGE_KEY = 'blackboard:agent-name';
 const GOOGLE_CLIENT_ID_STORAGE_KEY = 'blackboard:google-client-id';
+const LEGACY_DEFAULT_AGENT_NAMES = new Set(['your agent', 'your agent\'s name']);
 
 export function normalizeAgentName(raw: string | undefined | null): string {
   const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 32);
-  return cleaned || DEFAULT_AGENT_NAME;
+  if (!cleaned) return DEFAULT_AGENT_NAME;
+  if (LEGACY_DEFAULT_AGENT_NAMES.has(cleaned.toLowerCase())) return DEFAULT_AGENT_NAME;
+  return cleaned;
 }
 
 export function formatAskAgentLabel(agentName: string | undefined | null): string {
@@ -21,6 +27,17 @@ export function loadSavedAgentName(): string {
   } catch {
     return DEFAULT_AGENT_NAME;
   }
+}
+
+/** Friendly copy when the local Office/bridge stack is down — no port jargon. */
+export function formatBridgeUnreachableMessage(bridgeUrl?: string): string {
+  const url = (bridgeUrl || DEFAULT_BRIDGE_URL).trim();
+  const isLocal =
+    /^(https?:\/\/)?(127\.0\.0\.1|localhost)(:\d+)?/i.test(url) || url === DEFAULT_BRIDGE_URL;
+  if (isLocal) {
+    return 'Office is not reachable yet. Start the Office launcher on this machine, then tap Sign in with Google.';
+  }
+  return 'Cannot reach the Office chat bridge from this device. Open the host QR or deep link, or start the Office launcher on the home machine.';
 }
 
 export function saveAgentName(name: string): string {
@@ -90,6 +107,11 @@ export interface BridgeHealthInfo {
   firebaseAuthSupported?: boolean;
   firebaseProjectId?: string;
   agentName?: string;
+  agentId?: string;
+  managerId?: string;
+  humanAuth?: string;
+  userPairTokenRequired?: boolean;
+  officeBindMode?: string;
   officeLiveStatus?: string;
   sseSupported?: boolean;
   operatorClaimed?: boolean;
@@ -97,6 +119,89 @@ export interface BridgeHealthInfo {
   ingestEndpoint?: string;
   probedEndpoint?: string;
   error?: string;
+}
+
+export interface BridgeDeepLink {
+  /** Bridge base URL from remote QR / deep link (fallback path only). */
+  bridgeUrl?: string;
+  source: 'blackboard-scheme' | 'https-query' | 'none';
+}
+
+/**
+ * Parses remote/fallback pair deep links. Never used for local happy path.
+ * Supports `blackboard://pair?bridge=…` and `?bridge=` / `?pair_bridge=` query params.
+ * Pair tokens are not surfaced to the user — bridge auto-bind owns Office pairing.
+ */
+export function parseBridgeDeepLink(
+  raw: string | { href?: string; search?: string; protocol?: string } | null | undefined,
+): BridgeDeepLink {
+  if (!raw) return { source: 'none' };
+
+  let href = '';
+  let search = '';
+  let protocol = '';
+
+  if (typeof raw === 'string') {
+    href = raw.trim();
+  } else {
+    href = (raw.href || '').trim();
+    search = (raw.search || '').trim();
+    protocol = (raw.protocol || '').trim();
+  }
+
+  const tryParams = (params: URLSearchParams, source: BridgeDeepLink['source']): BridgeDeepLink => {
+    const bridge =
+      params.get('bridge') ||
+      params.get('pair_bridge') ||
+      params.get('bridge_url') ||
+      params.get('bridgeUrl');
+    if (!bridge || !bridge.trim()) return { source: 'none' };
+    try {
+      return { bridgeUrl: normalizeBridgeUrl(bridge), source };
+    } catch {
+      return { source: 'none' };
+    }
+  };
+
+  if (href.toLowerCase().startsWith('blackboard:')) {
+    try {
+      const asHttp = href.replace(/^blackboard:/i, 'https:');
+      const url = new URL(asHttp);
+      return tryParams(url.searchParams, 'blackboard-scheme');
+    } catch {
+      const q = href.indexOf('?');
+      if (q >= 0) {
+        return tryParams(new URLSearchParams(href.slice(q + 1)), 'blackboard-scheme');
+      }
+      return { source: 'none' };
+    }
+  }
+
+  if (protocol === 'blackboard:' || href.includes('://pair')) {
+    try {
+      const url = new URL(href.replace(/^blackboard:/i, 'https:'));
+      return tryParams(url.searchParams, 'blackboard-scheme');
+    } catch {
+      // fall through
+    }
+  }
+
+  const query = search || (href.includes('?') ? href.slice(href.indexOf('?')) : '');
+  if (query) {
+    const fromQuery = tryParams(new URLSearchParams(query.startsWith('?') ? query : `?${query}`), 'https-query');
+    if (fromQuery.bridgeUrl) return fromQuery;
+  }
+
+  if (href.startsWith('http://') || href.startsWith('https://')) {
+    try {
+      const url = new URL(href);
+      return tryParams(url.searchParams, 'https-query');
+    } catch {
+      return { source: 'none' };
+    }
+  }
+
+  return { source: 'none' };
 }
 
 /**
@@ -312,7 +417,7 @@ export interface AgentBridgeClient {
   exchangeOperatorToken: (passcode: string) => Promise<BridgeAuthResult>;
   createSession: (
     sessionToken: string,
-    metadata?: { title?: string; workspace?: string },
+    metadata?: { title?: string; workspace?: string; agentId?: string },
   ) => Promise<BridgeSessionInfo>;
   sendMessage: (
     sessionToken: string,
@@ -435,6 +540,11 @@ export function createAgentBridgeClient(
       let firebaseAuthSupported: boolean | undefined;
       let firebaseProjectId: string | undefined;
       let agentName: string | undefined;
+      let agentId: string | undefined;
+      let managerId: string | undefined;
+      let humanAuth: string | undefined;
+      let userPairTokenRequired: boolean | undefined;
+      let officeBindMode: string | undefined;
       let officeLiveStatus: string | undefined;
       let sseSupported: boolean | undefined;
       let operatorClaimed: boolean | undefined;
@@ -466,9 +576,26 @@ export function createAgentBridgeClient(
               if (typeof data.firebase_project_id === 'string' && data.firebase_project_id.trim()) {
                 firebaseProjectId = data.firebase_project_id.trim();
               }
-              const an = data.agent_name ?? data.agentName;
+              const an = data.agent_name ?? data.agentName ?? data.manager_name;
               if (typeof an === 'string' && an.trim()) {
                 agentName = an.trim();
+              }
+              const aid = data.default_agent_id ?? data.agent_id ?? data.agentId;
+              if (typeof aid === 'string' && aid.trim()) {
+                agentId = aid.trim();
+              }
+              const mid = data.manager_id ?? data.managerId;
+              if (typeof mid === 'string' && mid.trim()) {
+                managerId = mid.trim();
+              }
+              if (typeof data.human_auth === 'string' && data.human_auth.trim()) {
+                humanAuth = data.human_auth.trim();
+              }
+              if (typeof data.user_pair_token_required === 'boolean') {
+                userPairTokenRequired = data.user_pair_token_required;
+              }
+              if (typeof data.office_bind_mode === 'string' && data.office_bind_mode.trim()) {
+                officeBindMode = data.office_bind_mode.trim();
               }
               const ol = data.office_live ?? data.status;
               if (typeof ol === 'string' && ol.trim()) {
@@ -488,7 +615,7 @@ export function createAgentBridgeClient(
               }
             }
           }
-          if (reachable && (googleClientId || mode === 'builtin')) break;
+          if (reachable && (googleClientId || mode === 'builtin' || agentName)) break;
         } catch {
           // Try next probe endpoint
         }
@@ -497,7 +624,7 @@ export function createAgentBridgeClient(
       if (!reachable) {
         return {
           reachable: false,
-          error: `Could not reach bridge at ${baseUrl}. Switch to the Built-in Same-Origin Bridge or start studio_website_agent_bridge with BRIDGE_CORS_ORIGIN allowing this origin.`,
+          error: formatBridgeUnreachableMessage(baseUrl),
         };
       }
 
@@ -507,7 +634,12 @@ export function createAgentBridgeClient(
         googleClientId,
         firebaseAuthSupported,
         firebaseProjectId,
-        agentName,
+        agentName: agentName || DEFAULT_AGENT_NAME,
+        agentId: agentId || DEFAULT_AGENT_ID,
+        managerId: managerId || DEFAULT_AGENT_ID,
+        humanAuth: humanAuth || 'google_gis',
+        userPairTokenRequired: userPairTokenRequired ?? false,
+        officeBindMode,
         officeLiveStatus,
         sseSupported,
         operatorClaimed,
@@ -571,11 +703,12 @@ export function createAgentBridgeClient(
 
     async createSession(
       sessionToken: string,
-      metadata?: { title?: string; workspace?: string },
+      metadata?: { title?: string; workspace?: string; agentId?: string },
     ): Promise<BridgeSessionInfo> {
       if (!sessionToken.trim()) {
         throw new Error('Sign in first to obtain a bridge session token.');
       }
+      const agentId = (metadata?.agentId || DEFAULT_AGENT_ID).trim() || DEFAULT_AGENT_ID;
       const res = await fetchImpl(`${baseUrl}/v1/sessions`, {
         method: 'POST',
         headers: {
@@ -586,10 +719,16 @@ export function createAgentBridgeClient(
         body: JSON.stringify({
           title: metadata?.title ?? 'Blackboard Workspace Session',
           workspace: metadata?.workspace ?? 'blackboard',
+          // Default Office manager; bridge also defaults to levi when omitted.
+          agent_id: agentId,
         }),
       });
       const data = await parseJsonOrError(res);
-      return extractCreatedSession(data);
+      const session = extractCreatedSession(data);
+      return {
+        ...session,
+        agentName: session.agentName || DEFAULT_AGENT_NAME,
+      };
     },
 
     async sendMessage(

@@ -7,7 +7,7 @@ import {
   resolveDefaultBridgeUrl,
 } from './agentFeedTicker';
 
-test('resolveDefaultBridgeUrl prefers explicit env URL, else same-origin, else localhost:8787', () => {
+test('resolveDefaultBridgeUrl prefers env, local Office bridge on loopback, same-origin when hosted', () => {
   assert.equal(
     resolveDefaultBridgeUrl('http://127.0.0.1:8787/', 'https://blackboard.run.app'),
     'http://127.0.0.1:8787',
@@ -16,7 +16,8 @@ test('resolveDefaultBridgeUrl prefers explicit env URL, else same-origin, else l
     resolveDefaultBridgeUrl('', 'https://blackboard.run.app/'),
     'https://blackboard.run.app',
   );
-  assert.equal(resolveDefaultBridgeUrl('', 'http://localhost:3000'), 'http://localhost:3000');
+  // Local happy path: Office Live Rust bridge (Google-only; no pair-token paste)
+  assert.equal(resolveDefaultBridgeUrl('', 'http://localhost:3000'), 'http://127.0.0.1:8787');
   assert.equal(resolveDefaultBridgeUrl(undefined, undefined), 'http://127.0.0.1:8787');
 });
 

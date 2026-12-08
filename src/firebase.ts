@@ -141,7 +141,7 @@ export async function syncOperatorProfile(
   );
   const safeEmail = sanitizeBlueprintString(user.email, 120, user.email);
   const safePhotoUrl = sanitizeHttpsPhotoUrl(user.photoURL);
-  const safeAgentName = sanitizeBlueprintString(preferredAgentName, 32, 'Your Agent');
+  const safeAgentName = sanitizeBlueprintString(preferredAgentName, 32, 'Levi');
 
   const task = (async () => {
     try {
@@ -208,7 +208,7 @@ export async function savePreferredAgentNameToProfile(
   if (!user.uid || !user.emailVerified || !VALID_ID_RE.test(user.uid)) return;
   const docPath = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
-  const safeAgentName = sanitizeBlueprintString(preferredAgentName, 32, 'Your Agent');
+  const safeAgentName = sanitizeBlueprintString(preferredAgentName, 32, 'Levi');
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) return;

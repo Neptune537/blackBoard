@@ -47,29 +47,29 @@ Open `http://localhost:3000`. The built-in `/v1/*` bridge, `/api/feed/stream` SS
    - `GOOGLE_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"` (verified server-side on `POST /v1/auth/google`)
    - `VITE_GOOGLE_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"` (public browser GIS button)
    - Never place any OAuth Client Secret in `VITE_*` variables.
-4. Click **Google Sign-In** in the top bar (or **Sign in with Google** in the HUD Core) to exchange your Google `id_token` for an in-memory Bearer `session_token`.
+4. Click **Sign in with Google** in the top bar (or HUD Core). That is the **only** user handshake — BlackBoard auto-creates a session with default agent **Levi**. There is no pair-token paste field on this path.
 
 ---
 
-## 2. Connecting an External `studio_website_agent_bridge` (`:8787`) & Office Live (`:8899`)
+## 2. Office Live chat (Google-only) via `studio_website_agent_bridge`
 
-BlackBoard defaults to the **Built-in Same-Origin Bridge (`/v1`)** so hosted deployments never break trying to reach `127.0.0.1:8787`. To point at your external Rust bridge:
+**Local happy path:** Open BlackBoard → **Sign in with Google** → chat **Levi**. On loopback, BlackBoard defaults to the local Office bridge (`http://127.0.0.1:8787`). Office + bridge auto-bind (durable token file / loopback auto-pair); end users never mint or paste a pair token.
 
-1. Start Office Live on `:8899` with your `kuroshio-pair-v1:…` pair token.
-2. Start `studio_website_agent_bridge` on `:8787` allowing your BlackBoard origin:
+Operator / launcher (not the end user):
+
+1. Keep **Office Live** running (launcher/systemd). It mints a durable local pair file for the bridge.
+2. Start `studio_website_agent_bridge` allowing your BlackBoard origin:
    ```bash
    export GOOGLE_CLIENT_ID='….apps.googleusercontent.com'
    export GOOGLE_REDIRECT_URI='http://127.0.0.1:8787/v1/auth/google/callback'
-   export BRIDGE_CORS_ORIGIN='http://localhost:3000'
-   export KUROSHIO_PAIR_TOKEN='kuroshio-pair-v1:…'
+   export BRIDGE_CORS_ORIGINS='http://localhost:3000'
+   # No KUROSHIO_PAIR_TOKEN needed on the same host — bridge auto-pairs after Google GIS.
    cargo run --release
    ```
-3. In BlackBoard (**Google Sign-In** modal or **Security** tab), click **External Rust (:8787)** (or set `VITE_BRIDGE_URL=http://127.0.0.1:8787` in `.env`).
-4. Once a session is open, BlackBoard's **Auto-Tick Engine** automatically polls `GET /v1/sessions/:id/messages` (configurable `2s / 3s / 5s / 10s` cadence with exponential backoff) and streams any new bridge replies directly into the **Live Ticking Agent & Project Feed**.
+3. Once a session is open, BlackBoard's **Auto-Tick Engine** polls `GET /v1/sessions/:id/messages` and streams replies into the **Live Ticking Agent & Project Feed**.
 
-### Remote Hosting (Cloud Run / Production)
-- **Option A (Zero-Config Built-in Bridge):** Leave `VITE_BRIDGE_URL` unset. BlackBoard automatically uses its same-origin HTTPS `/v1/*` bridge on Cloud Run with disk persistence (`DATA_DIR`).
-- **Option B (Remote Rust Bridge over Tailscale Funnel / HTTPS Reverse Proxy):** Expose your workstation's `:8787` bridge over HTTPS (e.g. `https://workstation.tailnet.ts.net`), set `BRIDGE_CORS_ORIGIN` to your Cloud Run URL, and set `VITE_BRIDGE_URL` to that HTTPS URL. (Browsers block mixed-content `http://127.0.0.1` calls from remote `https://` pages.)
+### Remote fallback (QR / deep link only)
+If BlackBoard cannot reach a local bridge (phone off-LAN, hosted UI): open a host **QR** or `blackboard://pair?bridge=…` / `?bridge=` deep link once, then Sign in with Google the same way — still no manual token paste. Hosted Cloud Run can also use the built-in same-origin `/v1` bridge or an HTTPS-tunneled Rust bridge via `VITE_BRIDGE_URL`.
 
 ---
 
