@@ -40,6 +40,8 @@ export interface WorkItem {
   comments: TicketComment[];
   createdAt: number;
   updatedAt: number;
+  /** Demo seed hygiene — cleared by Clear Demo Seeds. */
+  source?: 'live' | 'demo';
 }
 
 export interface UnifiedFeedEvent {
@@ -85,6 +87,7 @@ export interface SharedDocument {
   updatedAt: number;
   tags: string[];
   imageUrl?: string;
+  source?: 'live' | 'demo';
 }
 
 export interface AvatarUser {
@@ -123,6 +126,9 @@ export interface PermissionGate {
   status: GateStatus;
   decidedAt?: number;
   signaturePreview?: string;
+  /** Soft product gate — signed locally; host does not execute payload. */
+  execution?: 'signed_not_executed' | 'n/a';
+  source?: 'live' | 'demo';
 }
 
 export interface SubAgentMission {
@@ -145,17 +151,22 @@ export interface SubAgentMission {
 export interface HostTelemetry {
   hostName: string;
   meshProtocol: string;
-  meshIp: string;
+  /** Omitted unless live ingest / Office supplied a real mesh address. */
+  meshIp?: string;
   cpuPercent: number;
   ramUsedGb: number;
   ramTotalGb: number;
-  gpuPercent: number;
-  vramUsedGb: number;
-  vramTotalGb: number;
+  /** Omitted when unknown — never seed-derived filler. */
+  gpuPercent?: number;
+  vramUsedGb?: number;
+  vramTotalGb?: number;
+  /** Real adapter label when known (e.g. WebGPU / pushed name). */
+  gpuBackendLabel?: string;
   uptimeSeconds: number;
   connectedPeers: number;
   timestamp: number;
-  telemetrySource?: 'server_host' | 'agent_push';
+  telemetrySource?: 'server_host' | 'agent_push' | 'office_herdr';
+  liveStatus?: 'live_office' | 'live_ingest' | 'local';
 }
 
 export interface MemoryGraphNode {
@@ -240,13 +251,14 @@ export interface GenerativeAgentMessageCard {
   source?: 'bridge' | 'ws' | 'api';
   bridgeMessageId?: string;
   createdAt: number;
+  seedSource?: 'live' | 'demo';
 }
 
 export type GenerativeCard =
-  | GenerativeDiffCard
-  | GenerativeCadCard
-  | GenerativeSummaryCard
-  | GenerativeTelemetryCard
+  | (GenerativeDiffCard & { seedSource?: 'live' | 'demo' })
+  | (GenerativeCadCard & { seedSource?: 'live' | 'demo' })
+  | (GenerativeSummaryCard & { seedSource?: 'live' | 'demo' })
+  | (GenerativeTelemetryCard & { seedSource?: 'live' | 'demo' })
   | GenerativeAgentMessageCard;
 
 export interface QueuedOfflineCommand {

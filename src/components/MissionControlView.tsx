@@ -17,6 +17,22 @@ import type {
   SubAgentMission,
 } from '../types/blackboard';
 
+export interface OfficeChromeState {
+  liveBadge: string;
+  statusLine: string;
+  paired: boolean;
+  managerName?: string;
+  attention?: string;
+  tlsDetail?: string;
+  workforce: Array<{ agent_id: string; name: string; role: string; state: string }>;
+  presence: Array<{ agent_id: string; phase?: string; online?: boolean; sleeping?: boolean }>;
+  wallPlanningUrl?: string;
+  wallIdeasUrl?: string;
+  leviDetail?: string;
+  focusDetail?: string;
+  pttDetail?: string;
+}
+
 interface MissionControlViewProps {
   agentName: string;
   gates: PermissionGate[];
@@ -25,6 +41,7 @@ interface MissionControlViewProps {
   offlineQueue: QueuedOfflineCommand[];
   isOffline: boolean;
   signingGateId: string | null;
+  officeChrome?: OfficeChromeState | null;
   onToggleOffline: () => void;
   onRequestGateDecision: (
     gate: PermissionGate,
@@ -33,6 +50,9 @@ interface MissionControlViewProps {
   ) => void;
   onOpenCommandComposer: () => void;
   onClearDemoMissions?: () => Promise<void>;
+  onOfficeLevi?: (open: boolean) => Promise<void>;
+  onOfficeFocus?: (armed: boolean) => Promise<void>;
+  onOfficePtt?: (armed: boolean) => Promise<void>;
 }
 
 export const MissionControlView: React.FC<MissionControlViewProps> = ({
@@ -43,14 +63,39 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
   offlineQueue,
   isOffline,
   signingGateId,
+  officeChrome,
   onToggleOffline,
   onRequestGateDecision,
   onOpenCommandComposer,
   onClearDemoMissions,
+  onOfficeLevi,
+  onOfficeFocus,
+  onOfficePtt,
 }) => {
   const [gateFilter, setGateFilter] = useState<'all' | 'pending' | 'resolved'>('all');
   const [editingGateId, setEditingGateId] = useState<string | null>(null);
   const [draftPayload, setDraftPayload] = useState<string>('');
+  const [officeBusy, setOfficeBusy] = useState<string | null>(null);
+
+  const gpuLabel =
+    typeof telemetry?.gpuPercent === 'number'
+      ? `${telemetry.gpuPercent}%`
+      : telemetry?.gpuBackendLabel
+        ? telemetry.gpuBackendLabel
+        : 'unknown';
+  const vramLabel =
+    typeof telemetry?.vramUsedGb === 'number' && typeof telemetry?.vramTotalGb === 'number'
+      ? `${telemetry.vramUsedGb} / ${telemetry.vramTotalGb} GB`
+      : 'omitted';
+  const liveBadge =
+    officeChrome?.liveBadge ||
+    (telemetry?.liveStatus === 'live_office'
+      ? 'LIVE · office'
+      : telemetry?.liveStatus === 'live_ingest'
+        ? 'LIVE · ingest'
+        : telemetry?.telemetrySource === 'agent_push'
+          ? 'LIVE · ingest'
+          : 'LOCAL | pair for live');
 
   const filteredGates = gates.filter((g) => {
     if (gateFilter === 'pending') return g.status === 'pending';
@@ -73,6 +118,126 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Office Live Levi / Focus / PTT + workforce (game parity chrome) */}
+      <section aria-label="Office Live Levi Chrome" className="hud-panel p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="hud-heading text-sm font-bold text-cyan-50">
+              {officeChrome?.managerName || agentName} · Office Live
+            </h2>
+            <p className="text-xs text-cyan-300/70 mt-0.5 font-mono">
+              {officeChrome?.statusLine || 'LOCAL | pair for live'}
+              {officeChrome?.tlsDetail ? ` · ${officeChrome.tlsDetail}` : ''}
+            </p>
+          </div>
+          <span
+            className={`font-mono text-[10px] px-1.5 py-0.5 border shrink-0 ${
+              liveBadge.startsWith('LIVE')
+                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                : 'border-cyan-500/20 bg-[#04090D] text-cyan-400/65'
+            }`}
+          >
+            {liveBadge}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!!officeBusy || isOffline || !onOfficeLevi}
+            onClick={() => {
+              setOfficeBusy('levi');
+              void onOfficeLevi?.(true).finally(() => setOfficeBusy(null));
+            }}
+            className="px-2.5 py-1.5 text-[11px] font-mono border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20 disabled:opacity-45"
+          >
+            Levi 1:1
+          </button>
+          <button
+            type="button"
+            disabled={!!officeBusy || isOffline || !onOfficeFocus}
+            onClick={() => {
+              setOfficeBusy('focus');
+              void onOfficeFocus?.(true).finally(() => setOfficeBusy(null));
+            }}
+            className="px-2.5 py-1.5 text-[11px] font-mono border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20 disabled:opacity-45"
+          >
+            Focus
+          </button>
+          <button
+            type="button"
+            disabled={!!officeBusy || isOffline || !onOfficePtt}
+            onClick={() => {
+              setOfficeBusy('ptt');
+              void onOfficePtt?.(true).finally(() => setOfficeBusy(null));
+            }}
+            className="px-2.5 py-1.5 text-[11px] font-mono border border-cyan-500/35 bg-cyan-500/10 text-cyan-100 hover:bg-cyan-500/20 disabled:opacity-45"
+          >
+            PTT Arm
+          </button>
+          <span className="text-[11px] text-cyan-300/70 font-mono truncate">
+            {officeChrome?.leviDetail || officeChrome?.focusDetail || officeChrome?.pttDetail || 'local | pair for live'}
+          </span>
+        </div>
+        {(officeChrome?.workforce?.length || officeChrome?.presence?.length) ? (
+          <div className="flex flex-wrap gap-2 pt-1 border-t border-cyan-500/15">
+            {(officeChrome.workforce.length
+              ? officeChrome.workforce
+              : officeChrome.presence.map((p) => ({
+                  agent_id: p.agent_id,
+                  name: p.agent_id,
+                  role: '',
+                  state: p.sleeping ? 'sleeping' : p.online ? 'online' : p.phase || 'unknown',
+                }))
+            ).slice(0, 8).map((row) => {
+              const sleeping =
+                /sleep|offline|away|stale/i.test(row.state) ||
+                officeChrome.presence.find((p) => p.agent_id === row.agent_id)?.sleeping;
+              return (
+                <span
+                  key={row.agent_id}
+                  className={`font-mono text-[10px] px-1.5 py-0.5 border ${
+                    sleeping
+                      ? 'border-slate-600 text-slate-400'
+                      : 'border-emerald-400/35 text-emerald-200'
+                  }`}
+                  title={row.role || row.state}
+                >
+                  {row.name || row.agent_id} · {sleeping ? 'sleeping' : row.state}
+                </span>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-cyan-400/60 font-mono">
+            Workforce sleeping until Office presence heartbeats (demo never wakes towers).
+          </p>
+        )}
+        {(officeChrome?.wallPlanningUrl || officeChrome?.wallIdeasUrl) && (
+          <div className="flex flex-wrap gap-3 pt-1">
+            {officeChrome.wallPlanningUrl && (
+              <a
+                href={officeChrome.wallPlanningUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-mono text-cyan-200 underline underline-offset-2"
+              >
+                Planning wall PNG
+              </a>
+            )}
+            {officeChrome.wallIdeasUrl && (
+              <a
+                href={officeChrome.wallIdeasUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-mono text-cyan-200 underline underline-offset-2"
+              >
+                Ideas wall PNG
+              </a>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* Host Telemetry & Mesh Summary Row */}
       <section
         aria-label="Host Workstation Resource Monitor"
@@ -80,14 +245,14 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
       >
         <div className="hud-panel p-4">
           <div className="flex items-center justify-between text-xs text-cyan-300/75 font-mono">
-            <span className="hud-heading">Host GPU Load</span>
+            <span className="hud-heading">Host GPU</span>
             <Cpu className="w-3.5 h-3.5 text-cyan-300" />
           </div>
           <div className="mt-2 text-2xl font-display font-bold font-mono tabular-nums text-cyan-50">
-            {telemetry ? `${telemetry.gpuPercent}%` : '—'}
+            {telemetry ? gpuLabel : '—'}
           </div>
           <div className="mt-1 text-xs text-cyan-300/70 font-mono tabular-nums">
-            VRAM {telemetry ? `${telemetry.vramUsedGb} / ${telemetry.vramTotalGb} GB` : '—'}
+            VRAM {vramLabel}
           </div>
         </div>
 
@@ -106,7 +271,7 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
 
         <div className="hud-panel p-4">
           <div className="flex items-center justify-between text-xs text-cyan-300/75 font-mono">
-            <span className="hud-heading">Mesh Transport</span>
+            <span className="hud-heading">Live Status</span>
             {isOffline ? (
               <WifiOff className="w-3.5 h-3.5 text-amber-400" />
             ) : (
@@ -114,17 +279,17 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
             )}
           </div>
           <div className="mt-2 text-lg font-display font-bold text-cyan-50">
-            {isOffline
-              ? 'Offline Queue Mode'
-              : telemetry?.telemetrySource === 'agent_push'
-                ? 'Live Agent Push'
-                : telemetry?.meshProtocol ?? 'Same-Origin WS/SSE'}
+            {isOffline ? 'Offline Queue Mode' : liveBadge}
           </div>
           <div className="mt-1 text-xs text-cyan-300/70 font-mono tabular-nums">
             {isOffline
               ? '0 open ports · local cache active'
-              : `${telemetry?.hostName ?? 'blackboard-host'} · ${
-                  telemetry?.telemetrySource === 'agent_push' ? 'real agent telemetry' : 'host OS metrics'
+              : `${telemetry?.hostName ?? 'blackboard-host'}${
+                  telemetry?.meshIp ? ` · ${telemetry.meshIp}` : ''
+                } · ${
+                  telemetry?.telemetrySource === 'agent_push'
+                    ? 'real agent telemetry'
+                    : telemetry?.gpuBackendLabel || 'host OS · GPU omitted unless pushed'
                 }`}
           </div>
         </div>
@@ -238,7 +403,12 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
                         {gate.requiresBiometric && (
                           <div className="mt-1 inline-flex items-center gap-1 text-[11px] text-slate-400">
                             <Fingerprint className="w-3 h-3 text-blue-400" />
-                            <span>Biometric</span>
+                            <span>Operator confirm</span>
+                          </div>
+                        )}
+                        {(gate.status === 'approved' || gate.status === 'modified' || gate.execution === 'signed_not_executed') && (
+                          <div className="mt-1 font-mono text-[10px] text-amber-200/90">
+                            signed · not executed
                           </div>
                         )}
                       </div>
@@ -432,7 +602,13 @@ export const MissionControlView: React.FC<MissionControlViewProps> = ({
                     <div className="flex items-center justify-between text-[11px] text-cyan-300/70 font-mono tabular-nums">
                       <span>
                         {mission.hostNode}
-                        {mission.ticketKey ? ` · ${mission.ticketKey}` : ''} · GPU {mission.gpuPercent}% · {mission.vramGb} GB VRAM
+                        {mission.ticketKey ? ` · ${mission.ticketKey}` : ''}
+                        {mission.source === 'live' && mission.gpuPercent
+                          ? ` · GPU ${mission.gpuPercent}%`
+                          : ''}
+                        {mission.source === 'live' && mission.vramGb
+                          ? ` · ${mission.vramGb} GB VRAM`
+                          : ''}
                       </span>
                       <span>{mission.progress}%</span>
                     </div>

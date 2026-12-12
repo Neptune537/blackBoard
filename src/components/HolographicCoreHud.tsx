@@ -159,16 +159,26 @@ export const HolographicCoreHud: React.FC<HolographicCoreHudProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  const gpuPercent = telemetry?.gpuPercent ?? 0;
+  const gpuKnown = typeof telemetry?.gpuPercent === 'number';
+  const gpuPercent = gpuKnown ? telemetry!.gpuPercent! : 0;
   const ramPercent =
     telemetry && telemetry.ramTotalGb > 0
       ? Math.round((telemetry.ramUsedGb / telemetry.ramTotalGb) * 100)
       : 0;
-  const vramPercent =
-    telemetry && telemetry.vramTotalGb > 0
-      ? Math.round((telemetry.vramUsedGb / telemetry.vramTotalGb) * 100)
-      : 0;
+  const vramKnown =
+    typeof telemetry?.vramUsedGb === 'number' &&
+    typeof telemetry?.vramTotalGb === 'number' &&
+    telemetry.vramTotalGb > 0;
+  const vramPercent = vramKnown
+    ? Math.round((telemetry!.vramUsedGb! / telemetry!.vramTotalGb!) * 100)
+    : 0;
   const cpuPercent = telemetry?.cpuPercent ?? 0;
+  const liveBadge =
+    telemetry?.liveStatus === 'live_office'
+      ? 'LIVE · office'
+      : telemetry?.liveStatus === 'live_ingest' || telemetry?.telemetrySource === 'agent_push'
+        ? 'LIVE · ingest'
+        : 'LOCAL';
 
   const coreState = deriveHudCoreState({
     isOffline,
@@ -252,7 +262,8 @@ export const HolographicCoreHud: React.FC<HolographicCoreHudProps> = ({
               </span>
               <span className="text-cyan-700 hidden sm:inline" aria-hidden="true">·</span>
               <span className="hidden sm:inline font-mono tabular-nums text-[11px] text-cyan-300/75">
-                GPU {gpuPercent}% · RAM {ramPercent}% · {clockText}
+                GPU {gpuKnown ? `${gpuPercent}%` : telemetry?.gpuBackendLabel || '—'} · RAM{' '}
+                {ramPercent}% · {liveBadge} · {clockText}
               </span>
             </div>
           </div>
@@ -310,14 +321,20 @@ export const HolographicCoreHud: React.FC<HolographicCoreHudProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <RadialArcDial
               label="GPU Load"
-              percent={gpuPercent}
-              detail={`${telemetry?.vramUsedGb ?? 0}/${telemetry?.vramTotalGb ?? 24} GB`}
-              tone={gpuPercent > 88 ? 'amber' : 'cyan'}
+              percent={gpuKnown ? gpuPercent : 0}
+              detail={
+                gpuKnown
+                  ? vramKnown
+                    ? `${telemetry?.vramUsedGb}/${telemetry?.vramTotalGb} GB`
+                    : telemetry?.gpuBackendLabel || 'live'
+                  : telemetry?.gpuBackendLabel || 'unknown'
+              }
+              tone={gpuKnown && gpuPercent > 88 ? 'amber' : 'cyan'}
             />
             <RadialArcDial
               label="Host RAM"
               percent={ramPercent}
-              detail={`${telemetry?.ramUsedGb ?? 0}/${telemetry?.ramTotalGb ?? 64} GB`}
+              detail={`${telemetry?.ramUsedGb ?? 0}/${telemetry?.ramTotalGb ?? 0} GB`}
               tone={ramPercent > 88 ? 'amber' : 'cyan'}
             />
           </div>
@@ -330,9 +347,9 @@ export const HolographicCoreHud: React.FC<HolographicCoreHudProps> = ({
             />
             <SegmentedMeterBar
               label="VRAM Pool"
-              valueText={`${vramPercent}%`}
-              percent={vramPercent}
-              tone={vramPercent > 85 ? 'amber' : 'cyan'}
+              valueText={vramKnown ? `${vramPercent}%` : 'omitted'}
+              percent={vramKnown ? vramPercent : 0}
+              tone={vramKnown && vramPercent > 85 ? 'amber' : 'cyan'}
             />
           </div>
         </div>

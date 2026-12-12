@@ -18,7 +18,7 @@ import { GenerativeCardDeck } from './components/GenerativeCardDeck';
 import { GoogleAuthModal } from './components/GoogleAuthModal';
 import { HolographicCoreHud } from './components/HolographicCoreHud';
 import { JarvisCommandModal } from './components/JarvisCommandModal';
-import { MissionControlView } from './components/MissionControlView';
+import { MissionControlView, type OfficeChromeState } from './components/MissionControlView';
 import { SecurityAuditView } from './components/SecurityAuditView';
 import { SharedDocsPanel } from './components/SharedDocsPanel';
 import { SpatialViewfinder3D } from './components/SpatialViewfinder3D';
@@ -131,6 +131,7 @@ export default function App() {
   const [cards, setCards] = useState<GenerativeCard[]>([]);
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
   const [telemetry, setTelemetry] = useState<HostTelemetry | null>(null);
+  const [officeChrome, setOfficeChrome] = useState<OfficeChromeState | null>(null);
 
   // Offline / Local-First Queue state
   const [simulatedOffline, setSimulatedOffline] = useState(false);
@@ -1271,13 +1272,111 @@ export default function App() {
       if (res.ok) {
         if (Array.isArray(data.missions)) setMissions(data.missions);
         if (Array.isArray(data.feedEvents)) setFeedEvents(data.feedEvents);
+        if (Array.isArray(data.tickets)) setTickets(data.tickets);
+        if (Array.isArray(data.gates)) setGates(data.gates);
+        if (Array.isArray(data.documents)) setDocuments(data.documents);
+        if (Array.isArray(data.cards)) setCards(data.cards);
         setBannerNotice({
           kind: 'success',
-          text: 'Cleared demo seed missions and events. Showing strictly live agent runs.',
+          text: 'Cleared demo seeds (missions, feed, tickets, gates, cards, docs). Live SoT remains.',
         });
       }
     } catch {
       setBannerNotice({ kind: 'error', text: 'Could not clear demo seeds.' });
+    }
+  };
+
+  const refreshOfficeChrome = useCallback(async () => {
+    try {
+      const res = await fetch('/api/office/status');
+      const data = await res.json();
+      if (!res.ok) return;
+      setOfficeChrome({
+        liveBadge: data.liveBadge || 'LOCAL | pair for live',
+        statusLine: data.statusLine || 'Office soft-fail',
+        paired: Boolean(data.paired),
+        managerName: data.managerName,
+        attention: data.attention,
+        tlsDetail: data.tlsDetail,
+        workforce: Array.isArray(data.workforce) ? data.workforce : [],
+        presence: Array.isArray(data.presence) ? data.presence : [],
+        wallPlanningUrl: data.wallPngPaths?.planning || '/api/office/walls/planning.png',
+        wallIdeasUrl: data.wallPngPaths?.ideas || '/api/office/walls/ideas.png',
+        leviDetail: data.leviDetail,
+        focusDetail: data.focusDetail,
+        pttDetail: data.pttDetail,
+      });
+      if (data.telemetry) setTelemetry(data.telemetry);
+    } catch {
+      // soft-fail — Office may be down
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshOfficeChrome();
+    const id = window.setInterval(() => void refreshOfficeChrome(), 20_000);
+    return () => window.clearInterval(id);
+  }, [refreshOfficeChrome]);
+
+  const handleOfficeLevi = async (open: boolean) => {
+    try {
+      const res = await fetch('/api/office/levi', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ open }),
+      });
+      const data = await res.json();
+      setOfficeChrome((prev) =>
+        prev
+          ? { ...prev, leviDetail: data.detail || (open ? 'Levi 1:1' : 'closed') }
+          : prev,
+      );
+      setBannerNotice({
+        kind: data.live ? 'success' : 'info',
+        text: data.detail || 'Levi local | pair for live',
+      });
+    } catch {
+      setBannerNotice({ kind: 'error', text: 'Office Levi soft-fail.' });
+    }
+  };
+
+  const handleOfficeFocus = async (armed: boolean) => {
+    try {
+      const res = await fetch('/api/office/focus', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ armed }),
+      });
+      const data = await res.json();
+      setOfficeChrome((prev) =>
+        prev ? { ...prev, focusDetail: data.detail || 'Focus' } : prev,
+      );
+      setBannerNotice({
+        kind: data.live ? 'success' : 'info',
+        text: data.detail || 'Focus local | pair for live',
+      });
+    } catch {
+      setBannerNotice({ kind: 'error', text: 'Office Focus soft-fail.' });
+    }
+  };
+
+  const handleOfficePtt = async (armed: boolean) => {
+    try {
+      const res = await fetch('/api/office/ptt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ armed }),
+      });
+      const data = await res.json();
+      setOfficeChrome((prev) =>
+        prev ? { ...prev, pttDetail: data.detail || 'PTT' } : prev,
+      );
+      setBannerNotice({
+        kind: data.live ? 'success' : 'info',
+        text: data.detail || 'PTT local | pair for live',
+      });
+    } catch {
+      setBannerNotice({ kind: 'error', text: 'Office PTT soft-fail.' });
     }
   };
 
@@ -1430,7 +1529,12 @@ export default function App() {
 
           <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[11px] text-cyan-300/75">
             <Cpu className="w-3.5 h-3.5 text-cyan-400/80" />
-            GPU {telemetry?.gpuPercent ?? 0}% · RAM {telemetry?.ramUsedGb ?? 0}/{telemetry?.ramTotalGb ?? 0} GB
+            GPU{' '}
+            {typeof telemetry?.gpuPercent === 'number'
+              ? `${telemetry.gpuPercent}%`
+              : telemetry?.gpuBackendLabel || '—'}{' '}
+            · RAM {telemetry?.ramUsedGb ?? 0}/{telemetry?.ramTotalGb ?? 0} GB ·{' '}
+            {officeChrome?.liveBadge || telemetry?.liveStatus || 'LOCAL'}
           </span>
 
           <span className="hidden md:inline text-cyan-800" aria-hidden="true">·</span>
@@ -1873,6 +1977,7 @@ export default function App() {
             offlineQueue={offlineQueue}
             isOffline={isOffline}
             signingGateId={signingGateId}
+            officeChrome={officeChrome}
             onToggleOffline={() => setSimulatedOffline((v) => !v)}
             onRequestGateDecision={handleRequestGateDecision}
             onOpenCommandComposer={() => {
@@ -1881,6 +1986,9 @@ export default function App() {
               setJarvisModalOpen(true);
             }}
             onClearDemoMissions={handleClearDemoMissions}
+            onOfficeLevi={handleOfficeLevi}
+            onOfficeFocus={handleOfficeFocus}
+            onOfficePtt={handleOfficePtt}
           />
         )}
 

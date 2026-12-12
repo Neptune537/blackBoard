@@ -45,6 +45,16 @@ import {
   loadPersistedSnapshot,
   savePersistedSnapshot,
 } from './src/utils/workspacePersistence';
+import {
+  buildHonestHostTelemetry,
+  type PushedHostTelemetry,
+} from './src/utils/hostTelemetry';
+import {
+  OfficeLiveClient,
+  ingestTurnToHerdrRow,
+  resolveOfficeUrlFromEnv,
+} from './src/utils/officeLive';
+import { filterDisclosedText } from './src/utils/locationDisclosure';
 import type {
   AuditLogEntry,
   AvatarUser,
@@ -110,16 +120,9 @@ const DATA_DIR = process.env.DATA_DIR?.trim()
 const bridgeSessions = new Map<string, StoredBridgeSession>();
 const streamTickets = new StreamTicketStore();
 let operatorCredential: OperatorCredentialHash | null = null;
-let pushedTelemetry: {
-  hostName: string;
-  cpuPercent: number;
-  ramUsedGb: number;
-  ramTotalGb: number;
-  gpuPercent: number;
-  vramUsedGb: number;
-  vramTotalGb: number;
-  receivedAt: number;
-} | null = null;
+let pushedTelemetry: PushedHostTelemetry | null = null;
+const officeLive = new OfficeLiveClient(resolveOfficeUrlFromEnv());
+let officeHolodeckSseAbort: AbortController | null = null;
 
 // Authoritative workspace state
 const initialTime = Date.now() - 1000 * 60 * 14;
@@ -192,6 +195,7 @@ const workspace: WorkspaceState = {
       ],
       createdAt: initialTime + 5000,
       updatedAt: initialTime + 64000,
+      source: 'demo',
     },
     {
       id: 'tkt-robo-102',
@@ -219,6 +223,7 @@ const workspace: WorkspaceState = {
       ],
       createdAt: initialTime + 12000,
       updatedAt: initialTime + 50000,
+      source: 'demo',
     },
     {
       id: 'tkt-robo-103',
@@ -237,6 +242,7 @@ const workspace: WorkspaceState = {
       comments: [],
       createdAt: initialTime + 25000,
       updatedAt: initialTime + 25000,
+      source: 'demo',
     },
     {
       id: 'tkt-mesh-101',
@@ -257,12 +263,13 @@ const workspace: WorkspaceState = {
           id: 'c-mesh-101-1',
           author: 'Liam Patel',
           role: 'human',
-          body: 'Added WireGuard 100.64.12.8 architecture doc to Blackboard shared docs.',
+          body: 'Added WireGuard mesh architecture doc to Blackboard shared docs.',
           createdAt: initialTime + 46000,
         },
       ],
       createdAt: initialTime + 15000,
       updatedAt: initialTime + 46000,
+      source: 'demo',
     },
     {
       id: 'tkt-mesh-102',
@@ -281,6 +288,7 @@ const workspace: WorkspaceState = {
       comments: [],
       createdAt: initialTime + 8000,
       updatedAt: initialTime + 35000,
+      source: 'demo',
     },
     {
       id: 'tkt-offc-101',
@@ -307,6 +315,7 @@ const workspace: WorkspaceState = {
       ],
       createdAt: initialTime + 20000,
       updatedAt: initialTime + 80000,
+      source: 'demo',
     },
     {
       id: 'tkt-offc-102',
@@ -324,6 +333,7 @@ const workspace: WorkspaceState = {
       comments: [],
       createdAt: initialTime + 40000,
       updatedAt: initialTime + 40000,
+      source: 'demo',
     },
   ],
   feedEvents: [
@@ -404,6 +414,7 @@ const workspace: WorkspaceState = {
       authorName: 'Maya Chen',
       updatedAt: initialTime + 20000,
       tags: ['Hardware', 'Actuator', 'CAN-Bus'],
+      source: 'demo',
     },
     {
       id: 'doc-mesh-notes',
@@ -412,10 +423,11 @@ const workspace: WorkspaceState = {
       title: 'WireGuard Mesh Sync Architecture',
       kind: 'note',
       content:
-        'Companion client connects over encrypted peer-to-peer mesh (100.64.12.8) with zero public ports exposed. Offline voice and sketch commands persist in local IndexedDB queue until signal returns.',
+        'Companion client connects over encrypted peer-to-peer mesh (live peer when paired) with zero public ports exposed. Offline voice and sketch commands persist in local IndexedDB queue until signal returns.',
       authorName: 'Liam Patel',
       updatedAt: initialTime + 45000,
       tags: ['Mesh', 'Local-First', 'Sync'],
+      source: 'demo',
     },
     {
       id: 'doc-firmware-patch',
@@ -428,6 +440,7 @@ const workspace: WorkspaceState = {
       authorName: 'Personal Agent',
       updatedAt: initialTime + 70000,
       tags: ['Firmware', 'Control'],
+      source: 'demo',
     },
   ],
   avatars: [
@@ -475,13 +488,15 @@ const workspace: WorkspaceState = {
       summary:
         'Sub-agent verified unit benches and wants to push signed PID damping commit to production hardware branch.',
       agentName: 'Firmware-CI Agent',
-      hostMachine: 'workstation-atlas (100.64.12.8)',
+      hostMachine: 'blackboard-host',
       category: 'git_push',
       riskLevel: 'high',
       requiresBiometric: true,
       payload: 'git push --signed origin release/v3.2-actuator-pid',
       createdAt: Date.now() - 1000 * 60 * 4,
       status: 'pending',
+      execution: 'n/a',
+      source: 'demo',
     },
     {
       id: 'gate-cloud-gpu',
@@ -491,7 +506,7 @@ const workspace: WorkspaceState = {
       summary:
         'Run thermal & stress simulation on circled RA-4000-X aluminum housing mesh before milling.',
       agentName: 'FEA-Solver Agent',
-      hostMachine: 'workstation-atlas (100.64.12.8)',
+      hostMachine: 'blackboard-host',
       category: 'cloud_spend',
       riskLevel: 'medium',
       requiresBiometric: false,
@@ -499,6 +514,8 @@ const workspace: WorkspaceState = {
       estimatedCost: '$14.50 max cap',
       createdAt: Date.now() - 1000 * 60 * 2,
       status: 'pending',
+      execution: 'n/a',
+      source: 'demo',
     },
     {
       id: 'gate-vault-unlock',
@@ -508,13 +525,15 @@ const workspace: WorkspaceState = {
       summary:
         'Decrypt bootloader signing certificate for flashing the connected ROBO-CTRL v3.1 controller board.',
       agentName: 'Enclave-Bridge',
-      hostMachine: 'workstation-atlas (100.64.12.8)',
+      hostMachine: 'blackboard-host',
       category: 'vault_unlock',
       riskLevel: 'critical',
       requiresBiometric: true,
       payload: 'vault unseal --key-slot=enclave-0 --scope=bootloader-sign --ttl=300s',
       createdAt: Date.now() - 1000 * 45,
       status: 'pending',
+      execution: 'n/a',
+      source: 'demo',
     },
   ],
   missions: [
@@ -564,6 +583,7 @@ const workspace: WorkspaceState = {
   cards: [
     {
       id: 'card-seed-summary',
+      seedSource: 'demo',
       projectId: 'proj-robo',
       ticketKey: 'ROBO-101',
       type: 'summary',
@@ -572,7 +592,7 @@ const workspace: WorkspaceState = {
         'Team annotated the RA-4000-X actuator coupling and ROBO-CTRL v3.1 MCU routing. Your agent extracted firmware damping changes and queued thermal FEA verification.',
       keyDecisions: [
         'Clamp PID output duty cycle to ±85% to protect servo headers 1–6.',
-        'Maintain zero open public ports using WireGuard mesh (100.64.12.8).',
+        'Maintain zero open public ports using WireGuard mesh (live peer when paired).',
         'Require biometric step-up signatures on production branch pushes and vault unlocks.',
       ],
       actionItems: [
@@ -596,6 +616,7 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'card-seed-diff',
+      seedSource: 'demo',
       type: 'diff',
       title: 'Firmware Patch: actuator_pid.ts',
       filePath: 'firmware/src/control/actuator_pid.ts',
@@ -613,6 +634,7 @@ const workspace: WorkspaceState = {
     },
     {
       id: 'card-seed-cad',
+      seedSource: 'demo',
       type: 'cad',
       title: '3D CAD Preview: RA-4000-X Housing',
       summary: 'Parametric CNC aluminum housing derived from circled workbench component.',
@@ -730,53 +752,77 @@ function broadcast(event: string, payload: unknown, exclude?: WebSocket): void {
 }
 
 function getHostTelemetry(): HostTelemetry {
-  if (pushedTelemetry && Date.now() - pushedTelemetry.receivedAt < 5 * 60 * 1000) {
-    return {
-      hostName: pushedTelemetry.hostName,
-      meshProtocol: 'Live Agent Push',
-      meshIp: 'ingest/v1',
-      cpuPercent: pushedTelemetry.cpuPercent,
-      ramUsedGb: pushedTelemetry.ramUsedGb,
-      ramTotalGb: pushedTelemetry.ramTotalGb,
-      gpuPercent: pushedTelemetry.gpuPercent,
-      vramUsedGb: pushedTelemetry.vramUsedGb,
-      vramTotalGb: pushedTelemetry.vramTotalGb,
-      uptimeSeconds: Math.round(os.uptime()),
-      connectedPeers: Math.max(1, clients.size + feedSseClients.size),
-      timestamp: Date.now(),
-      telemetrySource: 'agent_push',
-    };
-  }
+  return buildHonestHostTelemetry({
+    pushed: pushedTelemetry,
+    connectedPeers: clients.size + feedSseClients.size,
+    officeLive: officeLive.isPaired(),
+  });
+}
 
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const usedMem = totalMem - freeMem;
-  const load = os.loadavg()[0] || 0.35;
-  const cpuCores = Math.max(1, os.cpus().length);
-  const cpuPercent = Math.min(98, Math.max(8, Math.round((load / cpuCores) * 100 + 18)));
+function startOfficeHolodeckSseBridge(
+  onOfficeEvent: (eventName: string, payload: unknown) => void,
+): void {
+  if (officeHolodeckSseAbort) return;
+  const enabled = process.env.KUROSHIO_HOLODECK_OFFICE_SYNC !== '0';
+  if (!enabled) return;
 
-  const activeGpu = workspace.missions
-    .filter((m) => m.status === 'running')
-    .reduce((sum, m) => sum + m.gpuPercent, 0);
-  const activeVram = workspace.missions
-    .filter((m) => m.status === 'running')
-    .reduce((sum, m) => sum + m.vramGb, 0);
-
-  return {
-    hostName: os.hostname() || 'blackboard-host',
-    meshProtocol: 'Same-Origin WS/SSE',
-    meshIp: '100.64.12.8',
-    cpuPercent,
-    ramUsedGb: Number((usedMem / 1024 ** 3).toFixed(1)),
-    ramTotalGb: Number((totalMem / 1024 ** 3).toFixed(1)),
-    gpuPercent: Math.min(96, Math.max(4, activeGpu)),
-    vramUsedGb: Number(Math.min(24, activeVram).toFixed(1)),
-    vramTotalGb: 24.0,
-    uptimeSeconds: Math.round(os.uptime()),
-    connectedPeers: Math.max(1, clients.size + feedSseClients.size),
-    timestamp: Date.now(),
-    telemetrySource: 'server_host',
+  const run = async () => {
+    for (;;) {
+      try {
+        await officeLive.ensurePaired();
+        if (!officeLive.bearer) {
+          await new Promise((r) => setTimeout(r, 15_000));
+          continue;
+        }
+        const controller = new AbortController();
+        officeHolodeckSseAbort = controller;
+        const url = `${officeLive.officeUrl}/api/herdr/stream`;
+        const res = await fetch(url, {
+          headers: {
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${officeLive.bearer}`,
+          },
+          signal: controller.signal,
+        });
+        if (!res.ok || !res.body) {
+          await new Promise((r) => setTimeout(r, 10_000));
+          continue;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const chunks = buffer.split('\n\n');
+          buffer = chunks.pop() || '';
+          for (const chunk of chunks) {
+            const lines = chunk.split('\n');
+            let eventName = 'message';
+            let data = '';
+            for (const line of lines) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              if (line.startsWith('data:')) data += line.slice(5).trim();
+            }
+            if (!data) continue;
+            let payload: unknown = data;
+            try {
+              payload = JSON.parse(data);
+            } catch {
+              // keep raw
+            }
+            officeLive.recordHolodeckSse(eventName, payload);
+            onOfficeEvent(eventName, payload);
+          }
+        }
+      } catch {
+        officeHolodeckSseAbort = null;
+        await new Promise((r) => setTimeout(r, 12_000));
+      }
+    }
   };
+  void run();
 }
 
 function parseDataUrlImage(dataUrl: string): { mimeType: string; data: string } | null {
@@ -919,14 +965,132 @@ async function startServer() {
     });
   });
 
-  // 1b-missions. Clear demo seed missions so Mission Control shows strictly real live agent SoT
+  // 1b-missions. Clear demo seeds (missions, feed, tickets, gates, cards, docs) — live SoT remains
   app.post('/api/missions/clear-demo', (_req, res) => {
     workspace.missions = workspace.missions.filter((m) => m.source === 'live');
     workspace.feedEvents = workspace.feedEvents.filter((e) => e.source !== 'demo');
+    workspace.tickets = workspace.tickets.filter((t) => t.source !== 'demo');
+    workspace.gates = workspace.gates.filter((g) => g.source !== 'demo');
+    workspace.documents = workspace.documents.filter((d) => d.source !== 'demo');
+    workspace.cards = workspace.cards.filter((c) => {
+      const seed = (c as { seedSource?: string }).seedSource;
+      return seed !== 'demo';
+    });
     broadcast('missions:updated', workspace.missions);
+    broadcast('tickets:updated', workspace.tickets);
+    broadcast('gate:updated', workspace.gates);
+    broadcast('docs:updated', workspace.documents);
+    broadcast('cards:updated', workspace.cards);
     broadcastFeedSse('missions', workspace.missions);
     schedulePersist();
-    res.json({ missions: workspace.missions, feedEvents: workspace.feedEvents });
+    res.json({
+      missions: workspace.missions,
+      feedEvents: workspace.feedEvents,
+      tickets: workspace.tickets,
+      gates: workspace.gates,
+      documents: workspace.documents,
+      cards: workspace.cards,
+    });
+  });
+
+  // Office Live status / Levi / Focus / PTT / walls / TLS (soft-fail when Office down)
+  app.get('/api/office/status', async (_req, res) => {
+    try {
+      const snap = await officeLive.snapshot();
+      res.json({
+        ...snap,
+        telemetry: getHostTelemetry(),
+        holodeckEvents: officeLive.holodeckEvents.slice(0, 10),
+      });
+    } catch (err) {
+      res.status(200).json({
+        officeUrl: officeLive.officeUrl,
+        reachable: false,
+        paired: false,
+        workforce: [],
+        presence: [],
+        liveBadge: 'LOCAL | pair for live',
+        statusLine: 'Office soft-fail',
+        error: err instanceof Error ? err.message : 'Office status failed',
+        telemetry: getHostTelemetry(),
+      });
+    }
+  });
+
+  app.post('/api/office/ensure-paired', async (_req, res) => {
+    const pair = await officeLive.ensurePaired();
+    res.json(pair);
+  });
+
+  app.post('/api/office/levi', async (req, res) => {
+    const open = Boolean(req.body?.open ?? true);
+    const text =
+      typeof req.body?.text === 'string' && req.body.text.trim()
+        ? req.body.text.trim().slice(0, 500)
+        : open
+          ? 'BlackBoard opened 1:1 Meeting with Levi.'
+          : 'BlackBoard closed 1:1 Meeting with Levi.';
+    const result = await officeLive.sendDirective(text, 'levi');
+    res.json({ ...result, open });
+  });
+
+  app.post('/api/office/focus', async (req, res) => {
+    const armed = Boolean(req.body?.armed);
+    const result = await officeLive.setFocusMode(armed);
+    res.json(result);
+  });
+
+  app.post('/api/office/ptt', async (req, res) => {
+    const armed = Boolean(req.body?.armed ?? true);
+    const result = await officeLive.setPtt(armed);
+    res.json(result);
+  });
+
+  app.get('/api/office/workforce', async (_req, res) => {
+    const workforce = await officeLive.getWorkforce();
+    res.json({ agents: workforce, live: officeLive.isPaired() });
+  });
+
+  app.get('/api/office/presence', async (_req, res) => {
+    const presence = await officeLive.getPresence();
+    res.json({ agents: presence, live: officeLive.isPaired() });
+  });
+
+  app.get('/api/office/surfaces', async (_req, res) => {
+    const surfaces = await officeLive.getSurfaces();
+    res.json(surfaces);
+  });
+
+  app.get('/api/office/tls', async (_req, res) => {
+    const detail = await officeLive.probeTls();
+    res.json({ detail, paired: officeLive.isPaired() });
+  });
+
+  app.get('/api/office/walls/:kind.png', async (req, res) => {
+    const kind = req.params.kind === 'ideas' ? 'ideas' : 'planning';
+    const path =
+      kind === 'ideas' ? '/api/ideas/wall.png' : '/api/blackboard/wall.png';
+    try {
+      await officeLive.ensurePaired();
+      const headers: Record<string, string> = { Accept: 'image/png' };
+      if (officeLive.bearer) headers.Authorization = `Bearer ${officeLive.bearer}`;
+      const upstream = await fetch(`${officeLive.officeUrl}${path}`, { headers });
+      if (!upstream.ok) {
+        return res.status(upstream.status || 502).json({
+          error: 'Office wall PNG unavailable (soft-fail).',
+          live: false,
+        });
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'image/png');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(buf);
+    } catch (err) {
+      return res.status(502).json({
+        error: err instanceof Error ? err.message : 'Wall proxy failed',
+        live: false,
+      });
+    }
   });
 
   // =========================================================================
@@ -964,6 +1128,11 @@ async function startServer() {
     env_ingest_token_configured: Boolean(process.env.AGENT_INGEST_TOKEN?.trim()),
     ingest_endpoint: '/v1/ingest/turn',
     persistence: 'disk-json',
+    office_url: officeLive.officeUrl,
+    office_paired: officeLive.isPaired(),
+    user_pair_token_required: false,
+    office_bind_mode: 'operator_loopback_auto_pair',
+    human_auth: 'google_gis',
   });
 
   app.get('/health', (_req, res) => res.json(buildBridgeConfigPayload()));
@@ -1492,9 +1661,18 @@ async function startServer() {
         broadcastFeedSse('missions', workspace.missions, projectId);
       }
 
-      // 5. Update pushed real host telemetry if included
+      // 5. Update pushed real host telemetry if included (adapter-or-omit GPU/VRAM)
       if (turn.telemetry) {
-        pushedTelemetry = { ...turn.telemetry, receivedAt: now };
+        pushedTelemetry = {
+          hostName: turn.telemetry.hostName,
+          cpuPercent: turn.telemetry.cpuPercent,
+          ramUsedGb: turn.telemetry.ramUsedGb,
+          ramTotalGb: turn.telemetry.ramTotalGb,
+          gpuPercent: turn.telemetry.gpuPercent || undefined,
+          vramUsedGb: turn.telemetry.vramUsedGb || undefined,
+          vramTotalGb: turn.telemetry.vramTotalGb || undefined,
+          receivedAt: now,
+        };
         const liveTelemetry = getHostTelemetry();
         broadcastFeedSse('telemetry', liveTelemetry);
       }
@@ -1507,10 +1685,24 @@ async function startServer() {
         projectId,
         ticketKey: matchedTicket?.key ?? turn.ticketKey,
         actor: turn.agentName,
-        summary: `[${turn.source}] ${turn.content.slice(0, 140)}`,
+        summary: filterDisclosedText(`[${turn.source}] ${turn.content.slice(0, 140)}`),
         source: 'live',
         agentSource: turn.source,
       });
+
+      // 7. Optional dual-write to Office herdr when paired (game patrol telemetry contract)
+      void officeLive
+        .pushHerdrTelemetry([
+          ingestTurnToHerdrRow({
+            agentName: turn.agentName,
+            source: turn.source,
+            content: turn.content,
+            ticketKey: turn.ticketKey,
+          }),
+        ])
+        .catch(() => {
+          /* soft-fail */
+        });
 
       schedulePersist();
 
@@ -1873,14 +2065,31 @@ async function startServer() {
         return res.status(409).json({ error: transition.reason || 'Invalid gate transition.' });
       }
 
-      workspace.gates = transition.gates;
+      workspace.gates = transition.gates.map((g) =>
+        g.id === gateId
+          ? {
+              ...g,
+              // Soft product gate: signature + audit only — host never executes payload.
+              execution:
+                decision === 'approved' || decision === 'modified'
+                  ? 'signed_not_executed'
+                  : g.execution ?? 'n/a',
+            }
+          : g,
+      );
       const updatedGate = workspace.gates.find((g) => g.id === gateId)!;
 
       // Update linked mission status when CI push gate is approved/modified
       if (gateId === 'gate-prod-push' && (decision === 'approved' || decision === 'modified')) {
         workspace.missions = workspace.missions.map((m) =>
           m.id === 'mission-ci'
-            ? { ...m, status: 'completed', progress: 100, etaSeconds: 0, task: 'Signed release/v3.2 pushed to origin' }
+            ? {
+                ...m,
+                status: 'completed',
+                progress: 100,
+                etaSeconds: 0,
+                task: 'Signed (not executed) · release/v3.2 gate closed',
+              }
             : m,
         );
         broadcast('missions:updated', workspace.missions);
@@ -1902,7 +2111,7 @@ async function startServer() {
           actorDeviceId: deviceId,
           keyFingerprint: device.keyFingerprint,
           targetId: gateId,
-          summary: `${decision.replace('_', ' ')}: ${gate.title}`,
+          summary: `${decision.replace('_', ' ')} (signed · not executed): ${gate.title}`,
           signature: signatureBase64.slice(0, 32),
           biometricVerified: Boolean(biometricVerified),
         },
@@ -1913,10 +2122,21 @@ async function startServer() {
       broadcast('gate:updated', updatedGate);
       broadcast('audit:appended', auditEntry);
 
+      // Optional Office notify when paired (game Approver stays soft; directive is best-effort).
+      let officeDirective: { ok: boolean; detail: string; live: boolean } | undefined;
+      if (decision === 'approved' || decision === 'modified') {
+        officeDirective = await officeLive.sendDirective(
+          `Gate ${gateId} ${decision}: ${gate.title} · signed · not executed`,
+          'levi',
+        );
+      }
+
       return res.json({
         gate: updatedGate,
         auditEntry,
         missions: workspace.missions,
+        execution: 'signed_not_executed',
+        officeDirective,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to process gate decision.';
@@ -2084,7 +2304,15 @@ async function startServer() {
         '- "telemetry": when the user asks for host diagnostics, GPU/RAM bottlenecks, or benchmark analysis.',
         '- "summary": when the user asks to organize notes, extract decisions, or map session ideas.',
         'If the user command involves executing a risky desktop/server operation (deploy, terminal command, hardware flash, spending money), set createPermissionGate=true and provide gateTitle, gatePayload, gateRisk ("medium"|"high"|"critical"), and gateRequiresBiometric.',
-        `Current host telemetry: CPU ${telemetry.cpuPercent}%, RAM ${telemetry.ramUsedGb}/${telemetry.ramTotalGb} GB, GPU ${telemetry.gpuPercent}%, VRAM ${telemetry.vramUsedGb}/${telemetry.vramTotalGb} GB.`,
+        `Current host telemetry: CPU ${telemetry.cpuPercent}%, RAM ${telemetry.ramUsedGb}/${telemetry.ramTotalGb} GB` +
+          (typeof telemetry.gpuPercent === 'number'
+            ? `, GPU ${telemetry.gpuPercent}%`
+            : ', GPU unknown') +
+          (typeof telemetry.vramUsedGb === 'number' && typeof telemetry.vramTotalGb === 'number'
+            ? `, VRAM ${telemetry.vramUsedGb}/${telemetry.vramTotalGb} GB`
+            : ', VRAM omitted') +
+          (telemetry.gpuBackendLabel ? ` (${telemetry.gpuBackendLabel})` : '') +
+          '.',
         `Active documents: ${workspace.documents.map((d) => d.title).join(', ')}.`,
       ].join('\n');
 
@@ -2211,7 +2439,18 @@ async function startServer() {
                 }))
               : [
                   { label: 'GPU Load', value: `${telemetry.gpuPercent}%`, delta: '+4%', status: 'nominal' },
-                  { label: 'VRAM', value: `${telemetry.vramUsedGb} GB`, delta: 'of 24 GB', status: 'nominal' },
+                  {
+                    label: 'VRAM',
+                    value:
+                      typeof telemetry.vramUsedGb === 'number'
+                        ? `${telemetry.vramUsedGb} GB`
+                        : 'unknown',
+                    delta:
+                      typeof telemetry.vramTotalGb === 'number'
+                        ? `of ${telemetry.vramTotalGb} GB`
+                        : 'adapter-or-omit',
+                    status: 'nominal',
+                  },
                 ],
           series:
             Array.isArray(out.series) && out.series.length >= 4
@@ -2246,7 +2485,7 @@ async function startServer() {
           title: out.gateTitle || `Approve ${resolvedAgent} Host Action`,
           summary: out.summary || 'Generated from companion command.',
           agentName: resolvedAgent,
-          hostMachine: 'workstation-atlas (100.64.12.8)',
+          hostMachine: 'blackboard-host',
           category: 'terminal',
           riskLevel: riskSet.has(out.gateRisk) ? out.gateRisk : 'high',
           requiresBiometric: Boolean(out.gateRequiresBiometric),
@@ -2454,6 +2693,34 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  startOfficeHolodeckSseBridge((eventName, payload) => {
+    if (
+      eventName === 'holodeck_updated' ||
+      eventName === 'workforce' ||
+      eventName === 'presence'
+    ) {
+      appendFeedEvent({
+        stream: 'presence',
+        eventType: `office.${eventName}`,
+        projectId: 'proj-offc',
+        actor: officeLive.managerName || 'Office',
+        summary: filterDisclosedText(`Office SSE · ${eventName}`),
+        source: 'live',
+        agentSource: 'office_herdr',
+      });
+      broadcastFeedSse('office', { event: eventName, payload });
+    }
+  });
+
+  // Best-effort loopback auto-pair at boot (operator token file / env only).
+  void officeLive.ensurePaired().then((pair) => {
+    if (pair.paired) {
+      console.log(`Office Live paired (${pair.source}) as ${pair.managerName || 'Levi'}`);
+    } else {
+      console.log('Office Live: unpaired (soft-fail). GIS handshake unchanged; set KUROSHIO_PAIR_TOKEN_FILE for operator auto-pair.');
+    }
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Blackboard server listening on http://0.0.0.0:${PORT}`);
