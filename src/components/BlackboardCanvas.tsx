@@ -27,6 +27,16 @@ export const SAMPLE_BACKDROPS = [
     url: '/src/assets/images/sample_arch_whiteboard_1796512657049.jpg',
   },
   {
+    id: 'office-planning',
+    label: 'Office Planning Wall',
+    url: '/api/office/walls/planning.png',
+  },
+  {
+    id: 'office-ideas',
+    label: 'Office Ideas Wall',
+    url: '/api/office/walls/ideas.png',
+  },
+  {
     id: 'slate',
     label: 'Blank Slate',
     url: null,

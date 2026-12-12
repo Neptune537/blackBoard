@@ -167,7 +167,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               Tamper-Proof Session Audit Log
             </h2>
             <p className="text-xs text-cyan-300/70 mt-0.5">
-              Append-only SHA-256 hash chain recording device pairings, biometric verifications, and signed approvals.
+              Append-only SHA-256 hash chain recording device pairings, operator confirmations, and signed approvals.
             </p>
           </div>
 
@@ -240,7 +240,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         entry.biometricVerified ? 'text-emerald-400' : 'text-slate-400'
                       }
                     >
-                      {entry.biometricVerified ? 'Verified' : 'Standard'}
+                      {entry.biometricVerified ? 'Operator confirm' : 'Standard'}
                     </span>
                   </td>
                   <td className="py-3 px-6 font-mono tabular-nums text-slate-400 text-right whitespace-nowrap">

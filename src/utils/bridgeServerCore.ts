@@ -327,9 +327,22 @@ export function normalizeInboundAgentTurn(raw: unknown): NormalizedAgentTurn {
       cpuPercent: Math.max(0, Math.min(100, Math.round(Number(t.cpu_percent ?? t.cpuPercent ?? 0) || 0))),
       ramUsedGb: Math.max(0, Number(Number(t.ram_used_gb ?? t.ramUsedGb ?? 0).toFixed(1)) || 0),
       ramTotalGb: Math.max(1, Number(Number(t.ram_total_gb ?? t.ramTotalGb ?? 16).toFixed(1)) || 16),
-      gpuPercent: Math.max(0, Math.min(100, Math.round(Number(t.gpu_percent ?? t.gpuPercent ?? 0) || 0))),
-      vramUsedGb: Math.max(0, Number(Number(t.vram_used_gb ?? t.vramUsedGb ?? 0).toFixed(1)) || 0),
-      vramTotalGb: Math.max(1, Number(Number(t.vram_total_gb ?? t.vramTotalGb ?? 24).toFixed(1)) || 24),
+      gpuPercent: (() => {
+        const raw = t.gpu_percent ?? t.gpuPercent;
+        if (raw === undefined || raw === null || raw === '') return 0;
+        return Math.max(0, Math.min(100, Math.round(Number(raw) || 0)));
+      })(),
+      vramUsedGb: (() => {
+        const raw = t.vram_used_gb ?? t.vramUsedGb;
+        if (raw === undefined || raw === null || raw === '') return 0;
+        return Math.max(0, Number(Number(raw).toFixed(1)) || 0);
+      })(),
+      // Do not invent a 24 GB VRAM ceiling — omit via 0 when unset (host adapter-or-omit).
+      vramTotalGb: (() => {
+        const raw = t.vram_total_gb ?? t.vramTotalGb;
+        if (raw === undefined || raw === null || raw === '') return 0;
+        return Math.max(0, Number(Number(raw).toFixed(1)) || 0);
+      })(),
     };
   }
 

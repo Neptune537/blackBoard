@@ -71,6 +71,19 @@ Operator / launcher (not the end user):
 ### Remote fallback (QR / deep link only)
 If BlackBoard cannot reach a local bridge (phone off-LAN, hosted UI): open a host **QR** or `blackboard://pair?bridge=…` / `?bridge=` deep link once, then Sign in with Google the same way — still no manual token paste. Hosted Cloud Run can also use the built-in same-origin `/v1` bridge or an HTTPS-tunneled Rust bridge via `VITE_BRIDGE_URL`.
 
+### Office Live (:8899) — game parity (operator)
+BlackBoard can call Carousel Office the same way the game does (`workforce`, `herdr` presence, Levi/Focus/PTT `agent-inbox/respond`, wall PNGs, TLS probe, Holodeck SSE). User handshake stays **Google GIS**; there is no pair-token paste field.
+
+Operator knobs (optional; soft-fail when unset):
+
+| Env | Role |
+| --- | --- |
+| `KUROSHIO_OFFICE_URL` | Office base (default `http://127.0.0.1:8899`) |
+| `KUROSHIO_PAIR_TOKEN` / `KUROSHIO_PAIR_TOKEN_FILE` | Loopback auto-pair (`kuroshio-pair-v1:…`) — also `~/.cache/kuroshio/pair_token.txt` |
+| `KUROSHIO_HOLODECK_OFFICE_SYNC=0` | Disable `/api/herdr/stream` feed bridge |
+
+BB proxies: `GET /api/office/status`, `POST /api/office/{levi,focus,ptt}`, walls at `/api/office/walls/{planning,ideas}.png`.
+
 ---
 
 ## 3. Pushing Real Cursor / Cloud Agent Turns (Source of Truth)

@@ -192,7 +192,7 @@ const CadCardView: React.FC<{
         <div>
           <div className="flex items-center gap-2 text-xs text-cyan-300/75 font-mono">
             <Box className="w-3.5 h-3.5 text-cyan-300" />
-            <span>3D CAD Preview</span>
+            <span>3D Preset Preview</span>
             <span aria-hidden="true">·</span>
             <span>{card.material}</span>
             <span aria-hidden="true">·</span>
@@ -322,7 +322,7 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
         <div>
           <h2 className="hud-heading text-base font-bold text-cyan-50">{agentName} Interactive Feed</h2>
           <p className="text-xs text-cyan-300/70 mt-0.5">
-            Structured diffs, 3D CAD previews, and session memory graphs synthesized from the board.
+            Structured diffs, Holodeck-like parametric presets, and session memory graphs synthesized from the board.
           </p>
         </div>
 
@@ -332,7 +332,7 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
               { id: 'all', label: 'All' },
               { id: 'summary', label: 'Summaries' },
               { id: 'diff', label: 'Diffs' },
-              { id: 'cad', label: '3D CAD' },
+              { id: 'cad', label: '3D Preset' },
               { id: 'telemetry', label: 'Charts' },
             ] as const
           ).map((tab) => (
@@ -356,7 +356,7 @@ export const GenerativeCardDeck: React.FC<GenerativeCardDeckProps> = ({
         <div className="hud-panel p-8 text-center">
           <p className="text-sm text-cyan-100">No cards in this view yet.</p>
           <p className="mt-1 text-xs text-cyan-300/70">
-            Circle a component on the Blackboard or ask {agentName} to generate a diff, CAD model, or summary.
+            Circle a component on the Blackboard or ask {agentName} to generate a diff, parametric preset, or summary.
           </p>
         </div>
       ) : (

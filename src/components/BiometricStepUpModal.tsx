@@ -44,13 +44,13 @@ export const BiometricStepUpModal: React.FC<BiometricStepUpModalProps> = ({
           <div className="flex items-center gap-2.5">
             <Fingerprint className="w-5 h-5 text-blue-400" />
             <h2 id="biometric-modal-title" className="text-base font-semibold text-slate-100">
-              Biometric Step-Up Required
+              Operator Confirm Required
             </h2>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            aria-label="Cancel biometric verification"
+            aria-label="Cancel operator confirmation"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
             <X className="w-4 h-4" />
@@ -59,8 +59,9 @@ export const BiometricStepUpModal: React.FC<BiometricStepUpModalProps> = ({
 
         <div className="p-5 space-y-4">
           <p className="text-sm text-slate-300 leading-relaxed">
-            Confirm your identity to locally sign this{' '}
-            <span className="font-semibold text-slate-100">{gate.riskLevel}-risk</span> action with your paired device enclave key.
+            Confirm as operator to locally sign this{' '}
+            <span className="font-semibold text-slate-100">{gate.riskLevel}-risk</span> action
+            with your paired device enclave key. Soft product gate — signed, not executed on the host.
           </p>
 
           <div className="rounded-lg bg-[#0B0F17] border border-slate-800 p-3.5 space-y-2 text-xs">
@@ -100,7 +101,7 @@ export const BiometricStepUpModal: React.FC<BiometricStepUpModalProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 transition-colors"
             >
               <ShieldCheck className="w-4 h-4" />
-              {verifying ? 'Signing Payload...' : 'Verify Biometric & Sign'}
+              {verifying ? 'Signing Payload...' : 'Confirm & Sign'}
             </button>
           </div>
         </div>
